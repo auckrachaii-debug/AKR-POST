@@ -106,6 +106,12 @@
           กรุณาเข้าสู่ระบบด้วยบัญชีร้านค้าของคุณ
         </div>
         <div id="auth-msg" class="text-xs text-rose-400 text-center"></div>
+        <div class="pt-2 border-t text-center" style="border-color: var(--border-subtle)">
+          <button onclick="openApiConfigModal()" class="text-[11px] underline opacity-80 hover:opacity-100" style="color: var(--text-muted)">
+            ⚙️ ตั้งค่า Google Apps Script URL
+          </button>
+          <div id="api-status-text" class="text-[10px] mt-1" style="color: var(--text-muted)"></div>
+        </div>
       </div>
 
       <!-- Register Form -->
@@ -175,27 +181,119 @@
     </div>
 
     <main class="p-4 flex-1">
-      <!-- หน้า Admin จัดการร้านค้า -->
-      <section id="view-admin" class="hidden space-y-4 max-w-4xl mx-auto">
-        <div class="surface-card rounded-2xl p-4 space-y-3">
-          <div class="flex items-center justify-between">
-            <h2 class="text-lg font-bold">👑 จัดการร้านค้า (Admin)</h2>
-            <span class="text-xs px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-600 font-semibold">โหมด Preview</span>
+      <!-- หน้า Admin จัดการร้านค้า (ใช้งานได้จริง) -->
+      <section id="view-admin" class="hidden space-y-4 max-w-5xl mx-auto">
+        <div class="surface-card rounded-2xl p-4 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-lg font-bold">👑 จัดการร้านค้า (Admin)</h2>
+              <p class="text-xs" style="color: var(--text-muted)">อนุมัติร้านค้าใหม่ สร้างไฟล์ Google Sheet อัตโนมัติ และตรวจสอบบัญชีผู้ใช้ทั้งหมด</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="openApiConfigModal()" class="nav-btn px-3 py-1.5 rounded-xl text-xs">⚙️ ตั้งค่า API URL</button>
+              <button onclick="pullStateFromCloud(false)" class="accent-btn px-3 py-1.5 rounded-xl text-xs">🔄 ซิงค์ข้อมูลออนไลน์</button>
+            </div>
           </div>
-          <p class="text-xs" style="color: var(--text-muted)">
-            พื้นที่สำหรับอนุมัติร้านค้าใหม่ ดูรายชื่อผู้ใช้ และจัดการไฟล์ Google Sheet ของแต่ละร้าน (นำโค้ดหน้า `view-admin` เต็มของคุณมาวางแทนที่ส่วนนี้ตอนใช้งานจริง)
-          </p>
+
+          <!-- สรุปจำนวนร้านค้า -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            <div class="field-input rounded-xl p-3">
+              <div class="text-xl font-bold" id="adm-total-shops">0</div>
+              <div class="text-[11px]" style="color: var(--text-muted)">ร้านค้าทั้งหมด</div>
+            </div>
+            <div class="field-input rounded-xl p-3">
+              <div class="text-xl font-bold text-emerald-500" id="adm-active-shops">0</div>
+              <div class="text-[11px]" style="color: var(--text-muted)">อนุมัติแล้ว</div>
+            </div>
+            <div class="field-input rounded-xl p-3">
+              <div class="text-xl font-bold text-amber-500" id="adm-pending-shops">0</div>
+              <div class="text-[11px]" style="color: var(--text-muted)">รออนุมัติ</div>
+            </div>
+            <div class="field-input rounded-xl p-3">
+              <div class="text-xl font-bold" id="adm-total-users">0</div>
+              <div class="text-[11px]" style="color: var(--text-muted)">บัญชีผู้ใช้ทั้งหมด</div>
+            </div>
+          </div>
+
+          <!-- รายการร้านค้า -->
+          <div class="space-y-2">
+            <h3 class="text-sm font-bold">รายการร้านค้าและผู้ใช้</h3>
+            <div id="admin-shop-list" class="space-y-2"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- หน้าหลักสำหรับร้านค้า (แสดงเมื่อล็อกอินด้วยบัญชีร้านค้า) -->
+      <section id="view-pos" class="hidden max-w-4xl mx-auto">
+        <div class="surface-card rounded-2xl p-6 text-center space-y-2">
+          <div class="text-3xl">🛒</div>
+          <h2 class="text-lg font-bold">พร้อมใช้งานระบบร้านค้า</h2>
+          <p class="text-xs" style="color: var(--text-muted)">เชื่อมต่อข้อมูลกับ Google Sheet สำเร็จ สามารถซิงค์ข้อมูลอัตโนมัติได้ทุก 3 วินาที</p>
         </div>
       </section>
       <!-- ... ส่วน HTML หน้าอื่นๆ คงเดิม ... -->
     </main>
   </div>
 
+  <!-- Modal ตั้งค่า Google Apps Script API URL -->
+  <div id="api-config-modal" class="hidden fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+    <div class="surface-card rounded-2xl p-5 w-full max-w-md space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-base">⚙️ ตั้งค่า Google Apps Script URL</h3>
+        <button onclick="closeApiConfigModal()" class="text-sm opacity-70 hover:opacity-100">✕</button>
+      </div>
+      <p class="text-xs" style="color: var(--text-muted)">
+        วางลิงก์ Web App URL จาก Google Apps Script (ที่ลงท้ายด้วย <code>/exec</code>) เพื่อเชื่อมต่อและดึงข้อมูลร้านค้าทั้งหมด
+      </p>
+      <input id="api-url-input" type="url" placeholder="https://script.google.com/macros/s/.../exec" class="field-input w-full rounded-xl px-3 py-2 text-xs" />
+      <div class="flex gap-2 justify-end pt-1">
+        <button onclick="closeApiConfigModal()" class="nav-btn px-3 py-2 rounded-xl text-xs">ยกเลิก</button>
+        <button onclick="saveApiConfigAndSync()" class="accent-btn px-4 py-2 rounded-xl text-xs">บันทึกและซิงค์</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toast-box" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold text-white bg-emerald-600 transition-all"></div>
 
   <script>
-    // ตัวแปรสถานะเริ่มต้น (ป้องกัน ReferenceError กรณีโค้ดส่วนเต็มถูกย่อไว้)
+    // ====== ตั้งค่าการเชื่อมต่อ Google Apps Script ======
+    const API_URL_STORAGE_KEY = 'akira_gas_api_url';
+    function getApiUrl() {
+      return (localStorage.getItem(API_URL_STORAGE_KEY) || '').trim();
+    }
+    function updateApiStatusText() {
+      const el = document.getElementById('api-status-text');
+      if (!el) return;
+      const url = getApiUrl();
+      if (url) {
+        el.innerHTML = '<span class="text-emerald-500">● เชื่อมต่อ API แล้ว</span>';
+      } else {
+        el.innerHTML = '<span class="text-amber-500">● ยังไม่ได้ตั้งค่า URL ของ Google Apps Script</span>';
+      }
+    }
+    function openApiConfigModal() {
+      const input = document.getElementById('api-url-input');
+      if (input) input.value = getApiUrl();
+      document.getElementById('api-config-modal')?.classList.remove('hidden');
+    }
+    function closeApiConfigModal() {
+      document.getElementById('api-config-modal')?.classList.add('hidden');
+    }
+    async function saveApiConfigAndSync() {
+      const val = (document.getElementById('api-url-input')?.value || '').trim();
+      if (!val || !val.startsWith('http')) {
+        showToast('กรุณากรอก URL ที่ถูกต้อง', true);
+        return;
+      }
+      localStorage.setItem(API_URL_STORAGE_KEY, val);
+      updateApiStatusText();
+      closeApiConfigModal();
+      showToast('บันทึก URL แล้ว กำลังดึงข้อมูล...');
+      await pullStateFromCloud(false);
+    }
+
+    // ตัวแปรสถานะเริ่มต้น
     let cloudSyncTimer = null;
 
     function loadState() {
@@ -212,6 +310,14 @@
       }
     }
 
+    function saveStateLocal() {
+      try {
+        localStorage.setItem('akira_pos_state', JSON.stringify(window.appState || {}));
+      } catch (e) {
+        console.warn('saveStateLocal error:', e);
+      }
+    }
+
     function applyTheme() {
       try {
         const theme = localStorage.getItem('akira_pos_theme') || 'theme-light';
@@ -225,17 +331,152 @@
       return new Date(d.getTime() - tzOffset).toISOString().slice(0, 10);
     }
 
-    function pushStateToCloud() {
-      // Placeholder สำหรับเรียก API ส่งข้อมูลขึ้น Google Apps Script
+    async function pushStateToCloud() {
+      const apiUrl = getApiUrl();
+      if (!apiUrl) return;
+      try {
+        await fetch(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'saveFullState', state: window.appState || {} })
+        });
+      } catch (e) {
+        console.warn('pushStateToCloud error:', e);
+      }
     }
 
-    function pullStateFromCloud(silent) {
-      // Placeholder สำหรับเรียก API ดึงข้อมูลจาก Google Apps Script
+    async function pullStateFromCloud(silent) {
+      const apiUrl = getApiUrl();
+      if (!apiUrl) {
+        if (!silent) showToast('ยังไม่ได้ตั้งค่า Google Apps Script URL', true);
+        return false;
+      }
+      try {
+        const res = await fetch(`${apiUrl}?action=getFullState&_t=${Date.now()}`);
+        const data = await res.json();
+        if (data && data.ok && data.state) {
+          window.appState = data.state;
+          saveStateLocal();
+          renderAdminShops();
+          if (!silent) showToast('ซิงค์ข้อมูลออนไลน์ล่าสุดเรียบร้อย');
+          return true;
+        }
+        if (!silent) showToast('เชื่อมต่อสำเร็จ แต่ไม่พบข้อมูลในระบบ', true);
+      } catch (e) {
+        console.warn('pullStateFromCloud error:', e);
+        if (!silent) showToast('ไม่สามารถดึงข้อมูลจาก Google Apps Script ได้', true);
+      }
+      return false;
     }
 
     function pushStateToCloudNow() {
       if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
       pushStateToCloud();
+    }
+
+    // --- แสดงผลหน้า Admin จัดการร้านค้า ---
+    function renderAdminShops() {
+      const listEl = document.getElementById('admin-shop-list');
+      if (!listEl) return;
+      const state = window.appState || { users: [], shops: [] };
+      const users = Array.isArray(state.users) ? state.users : [];
+      const shops = Array.isArray(state.shops) ? state.shops : [];
+
+      const activeCount = shops.filter(s => s.approved !== false).length;
+      const pendingCount = shops.filter(s => s.approved === false).length;
+
+      document.getElementById('adm-total-shops').textContent = shops.length;
+      document.getElementById('adm-active-shops').textContent = activeCount;
+      document.getElementById('adm-pending-shops').textContent = pendingCount;
+      document.getElementById('adm-total-users').textContent = users.length;
+
+      if (shops.length === 0 && users.length === 0) {
+        listEl.innerHTML = `<div class="field-input rounded-xl p-4 text-center text-xs" style="color: var(--text-muted)">
+          ยังไม่มีข้อมูลร้านค้าในเครื่องนี้ กรุณากด <b>"⚙️ ตั้งค่า API URL"</b> และ <b>"🔄 ซิงค์ข้อมูลออนไลน์"</b> เพื่อดึงร้านค้าเดิมจาก Google Sheet
+        </div>`;
+        return;
+      }
+
+      listEl.innerHTML = shops.map(shop => {
+        const owner = users.find(u => u.shopId === shop.id || u.username === shop.username);
+        const approved = owner ? owner.approved !== false : shop.approved !== false;
+        const badge = approved
+          ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-600">อนุมัติแล้ว</span>'
+          : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-600">รออนุมัติ</span>';
+        const sheetInfo = shop.sheetId
+          ? `<a href="https://docs.google.com/spreadsheets/d/${shop.sheetId}" target="_blank" class="text-[11px] underline text-sky-500">เปิดไฟล์ Google Sheet</a>`
+          : '<span class="text-[11px]" style="color: var(--text-muted)">ยังไม่มีไฟล์ Google Sheet</span>';
+        return `
+          <div class="field-input rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+            <div class="space-y-0.5">
+              <div class="flex items-center gap-2">
+                <span class="font-bold text-sm">${shop.name || shop.shopName || shop.id}</span>
+                ${badge}
+              </div>
+              <div class="text-[11px]" style="color: var(--text-muted)">
+                ID: ${shop.id || '-'} • ผู้ใช้: <b>${owner?.username || shop.username || '-'}</b> • ประเภท: ${shop.type || 'cafe'}
+              </div>
+              <div>${sheetInfo}</div>
+            </div>
+            <div class="flex gap-1.5">
+              ${!approved
+                ? `<button onclick="approveShop('${shop.id}')" class="accent-btn px-3 py-1.5 rounded-lg text-xs">อนุมัติ & สร้างชีท</button>`
+                : `<button onclick="toggleShopStatus('${shop.id}', false)" class="nav-btn px-3 py-1.5 rounded-lg text-xs">ระงับ</button>`
+              }
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function approveShop(shopId) {
+      const state = window.appState || { users: [], shops: [] };
+      const shop = (state.shops || []).find(s => s.id === shopId);
+      const user = (state.users || []).find(u => u.shopId === shopId);
+      if (!shop) return;
+      shop.approved = true;
+      if (user) user.approved = true;
+
+      const apiUrl = getApiUrl();
+      if (apiUrl) {
+        try {
+          const res = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'createShop',
+              shopId: shop.id,
+              shopName: shop.name || shop.shopName || shop.id,
+              type: shop.type || 'cafe',
+              qrNote: shop.qrNote || '',
+              username: user?.username || shop.username || '',
+              pass: user?.pass || ''
+            })
+          });
+          const data = await res.json();
+          if (data && data.ok && data.sheetId) {
+            shop.sheetId = data.sheetId;
+          }
+        } catch (e) {
+          console.warn('createShop error:', e);
+        }
+      }
+      saveStateLocal();
+      pushStateToCloudNow();
+      renderAdminShops();
+      showToast('อนุมัติร้านค้าเรียบร้อย');
+    }
+
+    function toggleShopStatus(shopId, status) {
+      const state = window.appState || { users: [], shops: [] };
+      const shop = (state.shops || []).find(s => s.id === shopId);
+      const user = (state.users || []).find(u => u.shopId === shopId);
+      if (shop) shop.approved = status;
+      if (user) user.approved = status;
+      saveStateLocal();
+      pushStateToCloudNow();
+      renderAdminShops();
+      showToast(status ? 'เปิดใช้งานร้านค้าแล้ว' : 'ระงับร้านค้าชั่วคราวแล้ว');
     }
 
     // --- ฟังก์ชันแจ้งเตือน Toast ---
@@ -294,6 +535,7 @@
         const navAdmin = document.getElementById('nav-admin');
         if (isAdmin) {
           navAdmin?.classList.remove('hidden');
+          renderAdminShops();
           switchView('admin');
         } else {
           navAdmin?.classList.add('hidden');
@@ -301,7 +543,7 @@
         }
         showToast('เข้าสู่ระบบเรียบร้อย');
       } else {
-        if (msgEl) msgEl.textContent = 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (ทดสอบใช้ admin / 1234)';
+        if (msgEl) msgEl.textContent = 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
       }
     }
 
@@ -371,6 +613,7 @@
       if (stockLogFilter && !stockLogFilter.value) { stockLogFilter.value = todayIso; stockLogFilter.dataset.inited = '1'; }
 
       // ดึงข้อมูลออนไลน์ล่าสุดทันทีเมื่อเปิดเว็บ และซิงค์อัตโนมัติทุก 3 วินาที
+      updateApiStatusText();
       pullStateFromCloud(true);
       setInterval(() => {
         pullStateFromCloud(true);
