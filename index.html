@@ -910,6 +910,9 @@
     let pickupSoundEnabled = true;
     let lastKnownPickupReadyCount = null;
     let lastKnownPickupOrderIds = new Set();
+    let cloudSyncTimer = null;
+    let isSyncingFromCloud = false;
+    let lastCloudPushAt = 0;
 
     function getLocalTodayIso() {
       const d = new Date();
@@ -1017,6 +1020,57 @@
         console.error('saveState failed:', e);
         showToast('⚠️ พื้นที่เก็บข้อมูลเต็ม! กรุณาสำรองข้อมูล (JSON) และลบรูปขนาดใหญ่', 'error');
       }
+      // ซิงค์ขึ้น Google Sheet อัตโนมัติ (Debounce 1.2 วินาที เพื่อไม่ให้ยิงถี่เกินไป)
+      if (!isSyncingFromCloud && GAS_WEB_APP_URL) {
+        if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+        cloudSyncTimer = setTimeout(() => {
+          pushStateToCloud();
+        }, 1200);
+      }
+    }
+
+    async function pushStateToCloud() {
+      if (!GAS_WEB_APP_URL || !state) return;
+      try {
+        lastCloudPushAt = Date.now();
+        await callGasPost({ action: 'saveFullState', state });
+      } catch (err) {
+        console.warn('Cloud push error:', err);
+      }
+    }
+
+    async function pullStateFromCloud(silent = true) {
+      if (!GAS_WEB_APP_URL) return false;
+      // ข้ามการดึงทับชั่วคราวหากเพิ่งกดบันทึกไม่เกิน 3 วินาที
+      if (Date.now() - lastCloudPushAt < 3000) return false;
+      try {
+        const res = await fetch(`${GAS_WEB_APP_URL}?action=getFullState&t=${Date.now()}`);
+        const data = await res.json();
+        if (data && data.ok && data.state && data.state.shops && data.state.users) {
+          isSyncingFromCloud = true;
+          state = data.state;
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+          isSyncingFromCloud = false;
+          if (currentUser && currentShopId) {
+            refreshHeader();
+            if (typeof updateKdsBadge === 'function') updateKdsBadge();
+            if (currentView === 'pos' && typeof renderPos === 'function') renderPos();
+            if (currentView === 'stock' && typeof renderStock === 'function') renderStock();
+            if (currentView === 'kitchen' && typeof renderKitchen === 'function') renderKitchen();
+            if (currentView === 'pickup' && typeof renderPickup === 'function') renderPickup();
+            if (currentView === 'admin' && typeof renderAdmin === 'function') renderAdmin();
+            if (currentView === 'menu' && typeof renderMenu === 'function') renderMenu();
+            if (currentView === 'promotions' && typeof renderPromotions === 'function') renderPromotions();
+          }
+          if (!silent) showToast('🔄 ซิงค์ข้อมูลออนไลน์ล่าสุดเรียบร้อย');
+          return true;
+        }
+      } catch (err) {
+        if (!silent) showToast('⚠️ เชื่อมต่อออนไลน์ไม่สำเร็จ', 'warn');
+      } finally {
+        isSyncingFromCloud = false;
+      }
+      return false;
     }
 
     function resetAllData() {
@@ -4374,6 +4428,12 @@
       if (shTo && !shTo.value) shTo.value = todayIso;
       if (expFilter && !expFilter.value) { expFilter.value = todayIso; expFilter.dataset.inited = '1'; }
       if (stockLogFilter && !stockLogFilter.value) { stockLogFilter.value = todayIso; stockLogFilter.dataset.inited = '1'; }
+
+      // ดึงข้อมูลออนไลน์ล่าสุดทันทีเมื่อเปิดเว็บ และซิงค์อัตโนมัติทุก 10 วินาที
+      pullStateFromCloud(true);
+      setInterval(() => {
+        pullStateFromCloud(true);
+      }, 10000);
     };
   </script>
 </body>
