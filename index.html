@@ -1129,16 +1129,6 @@
       (d.shiftHistory || []).forEach(s => shifts.push(s));
       callGasPost({ action: 'syncShifts', shopId: currentShopId, shifts });
     }
-          if (!silent) showToast('🔄 ซิงค์ข้อมูลออนไลน์ล่าสุดเรียบร้อย');
-          return true;
-        }
-      } catch (err) {
-        if (!silent) showToast('⚠️ เชื่อมต่อออนไลน์ไม่สำเร็จ', 'warn');
-      } finally {
-        isSyncingFromCloud = false;
-      }
-      return false;
-    }
 
     function resetAllData() {
       localStorage.removeItem(STORAGE_KEY);
