@@ -106,12 +106,6 @@
           กรุณาเข้าสู่ระบบด้วยบัญชีร้านค้าของคุณ
         </div>
         <div id="auth-msg" class="text-xs text-rose-400 text-center"></div>
-        <div class="pt-2 border-t text-center" style="border-color: var(--border-subtle)">
-          <button onclick="openApiConfigModal()" class="text-[11px] underline opacity-80 hover:opacity-100" style="color: var(--text-muted)">
-            ⚙️ ตั้งค่า Google Apps Script URL
-          </button>
-          <div id="api-status-text" class="text-[10px] mt-1" style="color: var(--text-muted)"></div>
-        </div>
       </div>
 
       <!-- Register Form -->
@@ -190,7 +184,6 @@
               <p class="text-xs" style="color: var(--text-muted)">อนุมัติร้านค้าใหม่ สร้างไฟล์ Google Sheet อัตโนมัติ และตรวจสอบบัญชีผู้ใช้ทั้งหมด</p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <button onclick="openApiConfigModal()" class="nav-btn px-3 py-1.5 rounded-xl text-xs">⚙️ ตั้งค่า API URL</button>
               <button onclick="pullStateFromCloud(false)" class="accent-btn px-3 py-1.5 rounded-xl text-xs">🔄 ซิงค์ข้อมูลออนไลน์</button>
             </div>
           </div>
@@ -217,7 +210,7 @@
 
           <!-- รายการร้านค้า -->
           <div class="space-y-2">
-            <h3 class="text-sm font-bold">รายการร้านค้าและผู้ใช้</h3>
+            <h3 class="text-sm font-bold">รายการร้านค้าและผู้ใช้ (อนุมัติ / ระงับ)</h3>
             <div id="admin-shop-list" class="space-y-2"></div>
           </div>
         </div>
@@ -257,39 +250,26 @@
   <div id="toast-box" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold text-white bg-emerald-600 transition-all"></div>
 
   <script>
-    // ====== ตั้งค่าการเชื่อมต่อ Google Apps Script ======
+    // ====== ตั้งค่าการเชื่อมต่อ Google Apps Script (เชื่อมตรงหลังบ้าน) ======
+    const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbxxp1jDTU1uDGZbRx78NwMCY8EycxPeFFjCrKxA5xmUoeM1C2jL9ZRzW2IJYC1VQpWJ/exec';
     const API_URL_STORAGE_KEY = 'akira_gas_api_url';
     function getApiUrl() {
-      return (localStorage.getItem(API_URL_STORAGE_KEY) || '').trim();
+      const apiUrl = DEFAULT_API_URL.trim();
+      try { localStorage.setItem(API_URL_STORAGE_KEY, apiUrl); } catch (e) {}
+      return apiUrl;
     }
     function updateApiStatusText() {
-      const el = document.getElementById('api-status-text');
-      if (!el) return;
-      const url = getApiUrl();
-      if (url) {
-        el.innerHTML = '<span class="text-emerald-500">● เชื่อมต่อ API แล้ว</span>';
-      } else {
-        el.innerHTML = '<span class="text-amber-500">● ยังไม่ได้ตั้งค่า URL ของ Google Apps Script</span>';
-      }
+      // ไม่แสดงปุ่มตั้งค่า API URL บนหน้าเว็บ
     }
     function openApiConfigModal() {
-      const input = document.getElementById('api-url-input');
-      if (input) input.value = getApiUrl();
-      document.getElementById('api-config-modal')?.classList.remove('hidden');
+      pullStateFromCloud(false);
     }
     function closeApiConfigModal() {
       document.getElementById('api-config-modal')?.classList.add('hidden');
     }
     async function saveApiConfigAndSync() {
-      const val = (document.getElementById('api-url-input')?.value || '').trim();
-      if (!val || !val.startsWith('http')) {
-        showToast('กรุณากรอก URL ที่ถูกต้อง', true);
-        return;
-      }
-      localStorage.setItem(API_URL_STORAGE_KEY, val);
-      updateApiStatusText();
+      localStorage.setItem(API_URL_STORAGE_KEY, DEFAULT_API_URL);
       closeApiConfigModal();
-      showToast('บันทึก URL แล้ว กำลังดึงข้อมูล...');
       await pullStateFromCloud(false);
     }
 
@@ -390,14 +370,31 @@
       document.getElementById('adm-pending-shops').textContent = pendingCount;
       document.getElementById('adm-total-users').textContent = users.length;
 
-      if (shops.length === 0 && users.length === 0) {
+      // รวมรายการจาก shops และ users (กรณีมีบัญชีผู้ใช้แต่ยังไม่มี object ใน shops)
+      const combined = [...shops];
+      users.forEach(u => {
+        if (u.role === 'admin') return;
+        const exists = combined.some(s => s.id === u.shopId || (s.username && s.username === u.username));
+        if (!exists) {
+          combined.push({
+            id: u.shopId || ('shop_' + u.username),
+            name: u.shopName || u.username,
+            username: u.username,
+            type: u.type || 'cafe',
+            approved: u.approved !== false,
+            sheetId: u.sheetId || ''
+          });
+        }
+      });
+
+      if (combined.length === 0) {
         listEl.innerHTML = `<div class="field-input rounded-xl p-4 text-center text-xs" style="color: var(--text-muted)">
-          ยังไม่มีข้อมูลร้านค้าในเครื่องนี้ กรุณากด <b>"⚙️ ตั้งค่า API URL"</b> และ <b>"🔄 ซิงค์ข้อมูลออนไลน์"</b> เพื่อดึงร้านค้าเดิมจาก Google Sheet
+          ไม่พบข้อมูลร้านค้าในระบบ กรุณากด <b>"🔄 ซิงค์ข้อมูลออนไลน์"</b>
         </div>`;
         return;
       }
 
-      listEl.innerHTML = shops.map(shop => {
+      listEl.innerHTML = combined.map(shop => {
         const owner = users.find(u => u.shopId === shop.id || u.username === shop.username);
         const approved = owner ? owner.approved !== false : shop.approved !== false;
         const badge = approved
@@ -421,7 +418,15 @@
             <div class="flex gap-1.5">
               ${!approved
                 ? `<button onclick="approveShop('${shop.id}')" class="accent-btn px-3 py-1.5 rounded-lg text-xs">อนุมัติ & สร้างชีท</button>`
-                : `<button onclick="toggleShopStatus('${shop.id}', false)" class="nav-btn px-3 py-1.5 rounded-lg text-xs">ระงับ</button>`
+                : `<button onclick="toggleShopStatus('${shop.id}', false)" class="px-3 py-1.5 rounded-lg text-xs bg-rose-500/20 text-rose-500 border border-rose-500/30 font-bold">ระงับร้านค้า</button>`
+              }
+              ${approved && !shop.sheetId
+                ? `<button onclick="approveShop('${shop.id}')" class="nav-btn px-3 py-1.5 rounded-lg text-xs">สร้างชีท</button>`
+                : ''
+              }
+              ${!approved
+                ? `<button onclick="toggleShopStatus('${shop.id}', true)" class="nav-btn px-3 py-1.5 rounded-lg text-xs">เปิดใช้งาน</button>`
+                : ''
               }
             </div>
           </div>
