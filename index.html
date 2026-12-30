@@ -2004,6 +2004,7 @@
       showToast(`✅ บันทึกบิล #${orderNo} เรียบร้อย`);
       if (currentShopId) {
         callGasPost({ action: 'addOrder', shopId: currentShopId, order });
+        syncStockToSheet();
       }
       if (payment !== 'paylater') openReceiptModal(order);
     }
@@ -4041,6 +4042,7 @@
         if (typeof updateKdsBadge === 'function') updateKdsBadge();
         renderSalesSummary();
         if (typeof renderStock === 'function' && currentView === 'stock') renderStock();
+        syncStockToSheet();
       });
     }
 
