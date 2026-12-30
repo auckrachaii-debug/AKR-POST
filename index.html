@@ -226,6 +226,104 @@
       pushStateToCloud();
     }
 
+    // --- ฟังก์ชันแจ้งเตือน Toast ---
+    function showToast(msg, isError = false) {
+      const box = document.getElementById('toast-box');
+      if (!box) return;
+      box.textContent = msg;
+      box.className = `fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold text-white transition-all ${isError ? 'bg-rose-600' : 'bg-emerald-600'}`;
+      box.classList.remove('hidden');
+      setTimeout(() => box.classList.add('hidden'), 2500);
+    }
+
+    // --- ฟังก์ชันหน้า Auth (Login / Register) ---
+    function switchAuthTab(tab) {
+      const loginForm = document.getElementById('login-form');
+      const regForm = document.getElementById('register-form');
+      const tabLogin = document.getElementById('tab-login');
+      const tabReg = document.getElementById('tab-register');
+      if (tab === 'login') {
+        loginForm?.classList.remove('hidden');
+        regForm?.classList.add('hidden');
+        tabLogin?.classList.add('accent-btn');
+        tabLogin?.classList.remove('nav-btn');
+        tabReg?.classList.add('nav-btn');
+        tabReg?.classList.remove('accent-btn');
+      } else {
+        loginForm?.classList.add('hidden');
+        regForm?.classList.remove('hidden');
+        tabReg?.classList.add('accent-btn');
+        tabReg?.classList.remove('nav-btn');
+        tabLogin?.classList.add('nav-btn');
+        tabLogin?.classList.remove('accent-btn');
+      }
+    }
+
+    function handleLogin() {
+      const user = (document.getElementById('login-user')?.value || '').trim();
+      const pass = (document.getElementById('login-pass')?.value || '').trim();
+      const msgEl = document.getElementById('auth-msg');
+      if (!user || !pass) {
+        if (msgEl) msgEl.textContent = 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน';
+        return;
+      }
+      if (msgEl) msgEl.textContent = '';
+
+      // ตรวจสอบจาก state ที่มี หรือเข้าใช้งานในโหมดทดสอบ
+      const users = (window.appState && window.appState.users) || [];
+      const found = users.find(u => u.username === user && u.pass === pass);
+      if (found || (user === 'admin' && pass === '1234')) {
+        document.getElementById('auth-view')?.classList.add('hidden');
+        document.getElementById('app-view')?.classList.remove('hidden');
+        const titleEl = document.getElementById('shop-title');
+        if (titleEl) titleEl.textContent = found ? (found.shopName || found.username) : 'AKIRA ADMIN';
+        showToast('เข้าสู่ระบบเรียบร้อย');
+      } else {
+        if (msgEl) msgEl.textContent = 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (ทดสอบใช้ admin / 1234)';
+      }
+    }
+
+    function handleRegister() {
+      const shopName = (document.getElementById('reg-shop-name')?.value || '').trim();
+      const user = (document.getElementById('reg-user')?.value || '').trim();
+      const pass = (document.getElementById('reg-pass')?.value || '').trim();
+      const msgEl = document.getElementById('reg-msg');
+      if (!shopName || !user || !pass) {
+        if (msgEl) {
+          msgEl.className = 'text-xs text-rose-400 text-center';
+          msgEl.textContent = 'กรุณากรอกชื่อร้าน ชื่อผู้ใช้ และรหัสผ่านให้ครบ';
+        }
+        return;
+      }
+      if (msgEl) {
+        msgEl.className = 'text-xs text-emerald-400 text-center';
+        msgEl.textContent = 'ส่งคำขอเปิดร้านเรียบร้อย (รอ Admin อนุมัติ)';
+      }
+      showToast('ส่งคำขอเปิดร้านเรียบร้อย');
+    }
+
+    // --- ฟังก์ชันจัดการ Navigation & Modals เบื้องต้น ---
+    function switchView(view) {
+      document.querySelectorAll('nav button[id^="nav-"]').forEach(btn => btn.classList.remove('active'));
+      document.getElementById('nav-' + view)?.classList.add('active');
+    }
+    function openShopSettingsModal() { showToast('เปิดตั้งค่าโลโก้/QR'); }
+    function openThemeModal() {
+      const html = document.documentElement;
+      const next = html.classList.contains('theme-light') ? 'theme-dark' : 'theme-light';
+      html.className = next;
+      localStorage.setItem('akira_pos_theme', next);
+    }
+    function openLogoutModal() {
+      document.getElementById('app-view')?.classList.add('hidden');
+      document.getElementById('auth-view')?.classList.remove('hidden');
+      showToast('ออกจากระบบแล้ว');
+    }
+    function resetAllData() {
+      localStorage.removeItem('akira_pos_state');
+      location.reload();
+    }
+
     // ใน window.onload: เปลี่ยน interval จาก 10000 เป็น 3000 (3 วินาที)
     window.onload = function () {
       loadState();
