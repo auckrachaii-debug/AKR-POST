@@ -1047,21 +1047,88 @@
         const res = await fetch(`${GAS_WEB_APP_URL}?action=getFullState&t=${Date.now()}`);
         const data = await res.json();
         if (data && data.ok && data.state && data.state.shops && data.state.users) {
+          const prevKdsIds = new Set(lastKnownKdsOrderIds);
+          const prevPickupIds = new Set(lastKnownPickupOrderIds);
+
           isSyncingFromCloud = true;
           state = data.state;
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
           isSyncingFromCloud = false;
+
           if (currentUser && currentShopId) {
+            const shopData = getCurrentShopData();
+            const pendingKds = getPendingKitchenOrders(shopData);
+            const newKdsOrders = pendingKds.filter(o => !prevKdsIds.has(o.id));
+            const readyPickup = getReadyPickupOrders(shopData);
+            const newPickupOrders = readyPickup.filter(o => !prevPickupIds.has(o.id));
+
+            lastKnownKdsPendingCount = pendingKds.length;
+            lastKnownKdsOrderIds = new Set(pendingKds.map(o => o.id));
+            lastKnownPickupReadyCount = readyPickup.length;
+            lastKnownPickupOrderIds = new Set(readyPickup.map(o => o.id));
+
             refreshHeader();
             if (typeof updateKdsBadge === 'function') updateKdsBadge();
             if (currentView === 'pos' && typeof renderPos === 'function') renderPos();
             if (currentView === 'stock' && typeof renderStock === 'function') renderStock();
-            if (currentView === 'kitchen' && typeof renderKitchen === 'function') renderKitchen();
-            if (currentView === 'pickup' && typeof renderPickup === 'function') renderPickup();
+            if (currentView === 'kitchen' && typeof renderKitchen === 'function') {
+              renderKitchen();
+              if (newKdsOrders.length > 0 && kdsSoundEnabled) {
+                playKdsNewOrderAlert();
+                const orderNums = newKdsOrders.map(o => '#' + o.orderNo).join(', ');
+                showToast(`🔔 ออเดอร์ใหม่เข้าจอครัว! (${orderNums})`, 'warn');
+              }
+            }
+            if (currentView === 'pickup' && typeof renderPickup === 'function') {
+              renderPickup();
+              if (newPickupOrders.length > 0 && pickupSoundEnabled) {
+                playPickupNewOrderAlert();
+                const orderNums = newPickupOrders.map(o => '#' + o.orderNo).join(', ');
+                showToast(`🚚 ออเดอร์พร้อมจัดส่งเข้ามาใหม่! (${orderNums})`, 'ok');
+              }
+            }
             if (currentView === 'admin' && typeof renderAdmin === 'function') renderAdmin();
             if (currentView === 'menu' && typeof renderMenu === 'function') renderMenu();
             if (currentView === 'promotions' && typeof renderPromotions === 'function') renderPromotions();
           }
+          if (!silent) showToast('🔄 ซิงค์ข้อมูลออนไลน์ล่าสุดเรียบร้อย');
+          return true;
+        }
+      } catch (err) {
+        if (!silent) showToast('⚠️ เชื่อมต่อออนไลน์ไม่สำเร็จ', 'warn');
+      } finally {
+        isSyncingFromCloud = false;
+      }
+      return false;
+    }
+
+    function syncStockToSheet() {
+      const d = getCurrentShopData();
+      if (!d || !currentShopId) return;
+      callGasPost({ action: 'syncStock', shopId: currentShopId, stock: d.stock || [] });
+      callGasPost({ action: 'syncStockLogs', shopId: currentShopId, stockLogs: d.stockLogs || [] });
+    }
+
+    function syncExpensesToSheet() {
+      const d = getCurrentShopData();
+      if (!d || !currentShopId) return;
+      callGasPost({ action: 'syncExpenses', shopId: currentShopId, expenses: d.expenses || [] });
+    }
+
+    function syncDeliveryToSheet() {
+      const d = getCurrentShopData();
+      if (!d || !currentShopId) return;
+      callGasPost({ action: 'syncDelivery', shopId: currentShopId, deliveryLogs: d.deliveryLogs || [] });
+    }
+
+    function syncShiftsToSheet() {
+      const d = getCurrentShopData();
+      if (!d || !currentShopId) return;
+      const shifts = [];
+      if (d.activeShift) shifts.push(d.activeShift);
+      (d.shiftHistory || []).forEach(s => shifts.push(s));
+      callGasPost({ action: 'syncShifts', shopId: currentShopId, shifts });
+    }
           if (!silent) showToast('🔄 ซิงค์ข้อมูลออนไลน์ล่าสุดเรียบร้อย');
           return true;
         }
@@ -2609,6 +2676,7 @@
       saveState();
       closeStockAdjModal();
       renderStock();
+      syncStockToSheet();
       showToast(`📦 ปรับยอดสต๊อก "${s.name}" เรียบร้อย`);
     }
 
@@ -2679,6 +2747,7 @@
       if (noteEl) noteEl.value = '';
       saveState();
       renderStockExpenses();
+      syncExpensesToSheet();
       showToast('💸 บันทึกค่าใช้จ่ายเรียบร้อย');
     }
 
@@ -2689,6 +2758,7 @@
         d.expenses = d.expenses.filter(x => x.id !== id);
         saveState();
         renderStockExpenses();
+        syncExpensesToSheet();
         showToast('🗑️ ลบรายการค่าใช้จ่ายแล้ว');
       });
     }
@@ -2714,6 +2784,7 @@
         if (imgInp) imgInp.value = '';
         saveState();
         renderStock();
+        syncStockToSheet();
         showToast(`📦 เพิ่มสต๊อก "${name}" เรียบร้อย`);
       };
       const fileInp = document.getElementById('new-stock-img');
@@ -2739,8 +2810,32 @@
         d.stock = d.stock.filter(x => x.id !== id);
         saveState();
         renderStock();
+        syncStockToSheet();
         showToast('🗑️ ลบรายการสต๊อกแล้ว');
       });
+    }
+
+    function toggleStockMode(id) {
+      const d = getCurrentShopData();
+      if (!d || !d.stock) return;
+      const s = d.stock.find(x => x.id === id);
+      if (!s) return;
+      s.mode = s.mode === 'auto' ? 'manual' : 'auto';
+      saveState();
+      renderStock();
+      syncStockToSheet();
+    }
+
+    function quickAdjustStock(id, delta) {
+      const d = getCurrentShopData();
+      if (!d || !d.stock) return;
+      const s = d.stock.find(x => x.id === id);
+      if (!s) return;
+      s.qty = Math.max(0, Number(s.qty || 0) + Number(delta || 0));
+      logStockMovement(d, s, delta, delta > 0 ? 'ปรับเพิ่มด่วน' : 'ปรับลดด่วน');
+      saveState();
+      renderStock();
+      syncStockToSheet();
     }
 
     function toggleStockMode(id) {
@@ -3399,6 +3494,8 @@
         }
         d.deliveryLogs = d.deliveryLogs.filter(x => x.id !== id);
         saveState();
+        syncStockToSheet();
+        syncDeliveryToSheet();
         if (currentView === 'delivery') renderDelivery();
         if (currentView === 'summary') renderSalesSummary();
         showToast('🗑️ ยกเลิกรายการเดลิเวอรีและคืนสต๊อกแล้ว');
@@ -3497,6 +3594,8 @@
           if (gEl) gEl.value = '';
           if (nEl) nEl.value = '';
           saveState();
+          syncStockToSheet();
+          syncDeliveryToSheet();
           renderDelivery();
         }
       );
@@ -3708,6 +3807,7 @@
         saveState();
         refreshHeader();
         renderShifts();
+        syncShiftsToSheet();
       });
     }
 
@@ -3734,6 +3834,7 @@
         saveState();
         refreshHeader();
         renderShifts();
+        syncShiftsToSheet();
         printShiftSummary(closed.id);
       });
     }
