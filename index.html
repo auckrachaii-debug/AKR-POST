@@ -152,6 +152,7 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
+          <button id="cloud-sync-btn" onclick="manualCloudSync()" class="nav-btn px-2.5 py-1.5 rounded-xl text-xs" title="คลิกเพื่อดึงข้อมูลล่าสุดจากออนไลน์">☁️ ซิงค์</button>
           <button onclick="openShopSettingsModal()" class="nav-btn px-2.5 py-1.5 rounded-xl text-xs">🖼️ โลโก้/QR</button>
           <button onclick="openThemeModal()" class="nav-btn px-2.5 py-1.5 rounded-xl text-xs">🎨 ธีม</button>
           <button onclick="openLogoutModal()" class="px-2.5 py-1.5 rounded-xl text-xs bg-rose-500/20 text-rose-400 border border-rose-500/30 font-bold">ออกจากระบบ</button>
@@ -1000,49 +1001,57 @@
     }
 
     function loadState() {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          state = JSON.parse(raw);
-          if (!state || !state.shops || !state.users) state = defaultState();
-        } else {
-          state = defaultState();
-        }
-      } catch (e) {
-        state = defaultState();
-      }
+      // ไม่ใช้ localStorage ของเบราว์เซอร์: เริ่มต้นด้วยโครงสร้างว่างและดึงจาก Google Sheet เท่านั้น
+      state = defaultState();
     }
 
     function saveState() {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      } catch (e) {
-        console.error('saveState failed:', e);
-        showToast('⚠️ พื้นที่เก็บข้อมูลเต็ม! กรุณาสำรองข้อมูล (JSON) และลบรูปขนาดใหญ่', 'error');
-      }
-      // ซิงค์ขึ้น Google Sheet อัตโนมัติ (Debounce 1.2 วินาที เพื่อไม่ให้ยิงถี่เกินไป)
+      // บันทึกขึ้น Google Sheet ทันที (ไม่เก็บลง localStorage ของเบราว์เซอร์)
       if (!isSyncingFromCloud && GAS_WEB_APP_URL) {
         if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
         cloudSyncTimer = setTimeout(() => {
           pushStateToCloud();
-        }, 1200);
+        }, 300);
       }
     }
 
     async function pushStateToCloud() {
       if (!GAS_WEB_APP_URL || !state) return;
+      const syncBtn = document.getElementById('cloud-sync-btn');
+      if (syncBtn) syncBtn.textContent = '☁️ กำลังบันทึก...';
       try {
         lastCloudPushAt = Date.now();
-        await callGasPost({ action: 'saveFullState', state });
+        const jsonLen = JSON.stringify(state).length;
+        if (jsonLen > 48000) {
+          console.warn('State size too large for single Google Sheet cell:', jsonLen);
+          showToast('⚠️ ข้อมูลใหญ่เกิน 50,000 ตัวอักษร (อาจเกิดจากรูปภาพ) ทำให้ซิงค์ไม่ขึ้นชีท!', 'error');
+          if (syncBtn) syncBtn.textContent = '⚠️ ข้อมูลใหญ่เกิน';
+          return;
+        }
+        const res = await callGasPost({ action: 'saveFullState', state });
+        if (res && res.ok) {
+          if (syncBtn) syncBtn.textContent = '☁️ บันทึกบน Sheet แล้ว';
+        } else {
+          if (syncBtn) syncBtn.textContent = '⚠️ บันทึกไม่ผ่าน';
+          console.warn('Cloud push failed:', res);
+        }
       } catch (err) {
         console.warn('Cloud push error:', err);
+        if (syncBtn) syncBtn.textContent = '⚠️ ออฟไลน์';
       }
+    }
+
+    async function manualCloudSync() {
+      const syncBtn = document.getElementById('cloud-sync-btn');
+      if (syncBtn) syncBtn.textContent = '🔄 กำลังดึง...';
+      const ok = await pullStateFromCloud(false);
+      if (syncBtn) syncBtn.textContent = ok ? '☁️ ซิงค์แล้ว' : '⚠️ ซิงค์ไม่ผ่าน';
     }
 
     async function pullStateFromCloud(silent = true) {
       if (!GAS_WEB_APP_URL) return false;
-      // ข้ามการดึงทับชั่วคราวหากเพิ่งกดบันทึกไม่เกิน 3 วินาที
-      if (Date.now() - lastCloudPushAt < 3000) return false;
+      // ข้ามการดึงทับชั่วคราวหากเพิ่งกดบันทึกไม่เกิน 2 วินาที
+      if (Date.now() - lastCloudPushAt < 2000) return false;
       try {
         const res = await fetch(`${GAS_WEB_APP_URL}?action=getFullState&t=${Date.now()}`);
         const data = await res.json();
@@ -1050,46 +1059,17 @@
           const prevKdsIds = new Set(lastKnownKdsOrderIds);
           const prevPickupIds = new Set(lastKnownPickupOrderIds);
 
-          // รวม (Merge) ออเดอร์จากเครื่องนี้กับคลาวด์ เพื่อป้องกันออเดอร์หายเมื่อหลายเครื่องใช้งานพร้อมกัน
-          const localShops = (state && state.shops) || {};
+          // คงตะกร้าชั่วคราวของเครื่องตัวเองไว้ระหว่างรอเช็คบิล
           const cloudState = data.state;
-          Object.keys(localShops).forEach(sid => {
-            const localShop = localShops[sid];
-            const cloudShop = cloudState.shops[sid];
-            if (!localShop || !cloudShop) return;
-
-            const orderMap = new Map();
-            (cloudShop.orders || []).forEach(o => { if (o && o.id) orderMap.set(o.id, o); });
-            (localShop.orders || []).forEach(lo => {
-              if (!lo || !lo.id) return;
-              const co = orderMap.get(lo.id);
-              if (!co) {
-                // ออเดอร์มีในเครื่องนี้แต่ยังไม่ขึ้นคลาวด์ -> เก็บไว้ ไม่ให้หาย!
-                orderMap.set(lo.id, lo);
-              } else {
-                // มีทั้งคู่ -> ใช้ข้อมูลที่อัปเดตสถานะมากกว่า
-                const merged = { ...co, ...lo };
-                merged.sentToPickup = Boolean(co.sentToPickup || lo.sentToPickup);
-                merged.served = Boolean(co.served || lo.served);
-                merged.status = (co.status === 'cancelled' || lo.status === 'cancelled') ? 'cancelled' : (lo.status || co.status);
-                orderMap.set(lo.id, merged);
-              }
-            });
-            cloudShop.orders = Array.from(orderMap.values()).sort((a, b) => {
-              const ta = Number(String(a.id || '').replace(/\D/g, '')) || 0;
-              const tb = Number(String(b.id || '').replace(/\D/g, '')) || 0;
-              return tb - ta;
-            });
-
-            // ป้องกันตะกร้าของเครื่องตัวเองโดนคลาวด์ล้างทับ
-            if (sid === currentShopId && Array.isArray(localShop.cart)) {
-              cloudShop.cart = localShop.cart;
+          if (currentShopId && state && state.shops && state.shops[currentShopId] && cloudState.shops[currentShopId]) {
+            const localCart = state.shops[currentShopId].cart;
+            if (Array.isArray(localCart)) {
+              cloudState.shops[currentShopId].cart = localCart;
             }
-          });
+          }
 
           isSyncingFromCloud = true;
           state = cloudState;
-          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
           isSyncingFromCloud = false;
 
           if (currentUser && currentShopId) {
@@ -1127,7 +1107,13 @@
             if (currentView === 'admin' && typeof renderAdmin === 'function') renderAdmin();
             if (currentView === 'menu' && typeof renderMenu === 'function') renderMenu();
             if (currentView === 'promotions' && typeof renderPromotions === 'function') renderPromotions();
+            if (currentView === 'summary' && typeof renderSalesSummary === 'function') renderSalesSummary();
+            if (currentView === 'shifts' && typeof renderShifts === 'function') renderShifts();
+            if (currentView === 'delivery' && typeof renderDelivery === 'function') renderDelivery();
+            if (currentView === 'options' && typeof renderOptions === 'function') renderOptions();
           }
+          const syncBtn = document.getElementById('cloud-sync-btn');
+          if (syncBtn) syncBtn.textContent = '☁️ ซิงค์แล้ว';
           if (!silent) showToast('🔄 ซิงค์ข้อมูลออนไลน์ล่าสุดเรียบร้อย');
           return true;
         }
@@ -1295,45 +1281,7 @@
     }
 
     window.addEventListener('storage', (e) => {
-      if (e.key !== STORAGE_KEY || !e.newValue) return;
-      try {
-        const nextState = JSON.parse(e.newValue);
-        if (!nextState || !nextState.shops || !currentShopId) return;
-        const prevPending = lastKnownKdsPendingCount !== null
-          ? lastKnownKdsPendingCount
-          : getPendingKitchenOrders(getCurrentShopData()).length;
-        const prevPickupReady = lastKnownPickupReadyCount !== null
-          ? lastKnownPickupReadyCount
-          : getReadyPickupOrders(getCurrentShopData()).length;
-        state = nextState;
-        const pendingOrders = getPendingKitchenOrders(getCurrentShopData());
-        const hasNewOrder = pendingOrders.length > prevPending ||
-          pendingOrders.some(o => !lastKnownKdsOrderIds.has(o.id));
-        lastKnownKdsPendingCount = pendingOrders.length;
-        lastKnownKdsOrderIds = new Set(pendingOrders.map(o => o.id));
-
-        const readyPickupOrders = getReadyPickupOrders(getCurrentShopData());
-        const hasNewPickup = readyPickupOrders.length > prevPickupReady ||
-          readyPickupOrders.some(o => !lastKnownPickupOrderIds.has(o.id));
-        lastKnownPickupReadyCount = readyPickupOrders.length;
-        lastKnownPickupOrderIds = new Set(readyPickupOrders.map(o => o.id));
-
-        if (typeof updateKdsBadge === 'function') updateKdsBadge();
-        if (currentView === 'kitchen') {
-          renderKitchen();
-          if (hasNewOrder && kdsSoundEnabled) {
-            playKdsNewOrderAlert();
-            showToast(`🔔 มีออเดอร์ใหม่เข้าจอครัว! (${pendingOrders.length} คิวรอทำ)`, 'warn');
-          }
-        }
-        if (currentView === 'pickup') {
-          renderPickup();
-          if (hasNewPickup && pickupSoundEnabled) {
-            playPickupNewOrderAlert();
-            showToast(`🚚 มีออเดอร์พร้อมจัดส่งเข้ามาใหม่! (${readyPickupOrders.length} บิล)`, 'ok');
-          }
-        }
-      } catch (err) {}
+      // ปิดการใช้งานการซิงค์ผ่าน localStorage เพื่อให้ทุกเครื่องอ้างอิงจาก Google Sheet 100%
     });
 
     async function callGasPost(payload) {
@@ -1409,41 +1357,42 @@
       document.getElementById('auth-view').classList.add('hidden');
       document.getElementById('app-view').classList.remove('hidden');
       const navAdmin = document.getElementById('nav-admin');
-      if (navAdmin) navAdmin.classList.toggle('hidden', found.role !== 'admin');
-      refreshHeader();
-      switchView('pos');
-    }
+    window.onload = async function () {
+      // ล้างแคชเก่าใน localStorage ถ้ามีหลงเหลือ
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      loadState();
+      applyTheme();
+      const todayIso = getLocalTodayIso();
+      const monthIso = todayIso.slice(0, 7);
+      const yearIso = todayIso.slice(0, 4);
+      const sumDate = document.getElementById('summary-date-filter');
+      const sumMonth = document.getElementById('summary-month-filter');
+      const sumYear = document.getElementById('summary-year-filter');
+      const shFrom = document.getElementById('shift-filter-from');
+      const shTo = document.getElementById('shift-filter-to');
+      const expFilter = document.getElementById('exp-filter-date');
+      const stockLogFilter = document.getElementById('stock-log-filter-date');
+      if (sumDate && !sumDate.value) sumDate.value = todayIso;
+      if (sumMonth && !sumMonth.value) sumMonth.value = monthIso;
+      if (sumYear && !sumYear.value) sumYear.value = yearIso;
+      if (shFrom && !shFrom.value) shFrom.value = todayIso;
+      if (shTo && !shTo.value) shTo.value = todayIso;
+      if (expFilter && !expFilter.value) { expFilter.value = todayIso; expFilter.dataset.inited = '1'; }
+      if (stockLogFilter && !stockLogFilter.value) { stockLogFilter.value = todayIso; stockLogFilter.dataset.inited = '1'; }
 
-    function handleRegister() {
-      const shopName = (document.getElementById('reg-shop-name').value || '').trim();
-      const user = (document.getElementById('reg-user').value || '').trim();
-      const pass = (document.getElementById('reg-pass').value || '').trim();
-      const type = document.getElementById('reg-type').value;
-      const qrNote = (document.getElementById('reg-qr-note').value || '').trim();
-      const showLogoCb = document.getElementById('reg-show-logo-receipt');
-      const msg = document.getElementById('reg-msg');
-      if (!shopName || !user || !pass) {
-        msg.textContent = 'กรุณากรอกข้อมูลให้ครบ';
-        return;
+      // ดึงข้อมูลออนไลน์จาก Google Sheet ทันทีเมื่อเปิดเว็บ และอัปเดตอัตโนมัติทุก 8 วินาที
+      showToast('☁️ กำลังเชื่อมต่อ Google Sheet...', 'warn');
+      const synced = await pullStateFromCloud(true);
+      if (synced) {
+        applyTheme();
+        showToast('✅ โหลดข้อมูลออนไลน์จาก Google Sheet เรียบร้อย');
+      } else {
+        showToast('⚠️ ไม่พบข้อมูลเดิมบน Sheet หรือยังไม่ได้เชื่อมต่อ', 'warn');
       }
-      if ((state.users || []).some(u => u.username === user)) {
-        msg.textContent = 'ชื่อผู้ใช้นี้มีอยู่แล้ว';
-        return;
-      }
-      const shopId = 'shop_' + Date.now();
-      const newShop = defaultShopData(shopName, type);
-      newShop.qrNote = qrNote;
-      newShop.showLogoOnReceipt = showLogoCb ? showLogoCb.checked : true;
-
-      const finish = () => {
-        state.shops[shopId] = newShop;
-        state.users.push({ username: user, pass, role: 'owner', shopId, approved: false });
-        saveState();
-        msg.textContent = 'ส่งคำขอเปิดร้านเรียบร้อย รอ Admin อนุมัติ';
-        document.getElementById('reg-shop-name').value = '';
-        document.getElementById('reg-user').value = '';
-        document.getElementById('reg-pass').value = '';
-      };
+      setInterval(() => {
+        pullStateFromCloud(true);
+      }, 8000);
+    };
 
       const logoInp = document.getElementById('reg-logo-file');
       const qrInp = document.getElementById('reg-qr-file');
