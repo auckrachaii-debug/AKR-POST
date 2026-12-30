@@ -4534,11 +4534,11 @@
       if (expFilter && !expFilter.value) { expFilter.value = todayIso; expFilter.dataset.inited = '1'; }
       if (stockLogFilter && !stockLogFilter.value) { stockLogFilter.value = todayIso; stockLogFilter.dataset.inited = '1'; }
 
-      // ดึงข้อมูลออนไลน์ล่าสุดทันทีเมื่อเปิดเว็บ และซิงค์อัตโนมัติทุก 10 วินาที
+      // ดึงข้อมูลออนไลน์ล่าสุดทันทีเมื่อเปิดเว็บ และซิงค์อัตโนมัติทุก 3 วินาที
       pullStateFromCloud(true);
       setInterval(() => {
         pullStateFromCloud(true);
-      }, 10000);
+      }, 3000);
     };
   </script>
 </body>
