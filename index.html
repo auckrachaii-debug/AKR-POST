@@ -3151,7 +3151,9 @@
         shopId: u.shopId,
         shopName: sh ? sh.name : u.shopId,
         type: sh ? sh.type : 'cafe',
-        qrNote: sh ? (sh.qrNote || '') : ''
+        qrNote: sh ? (sh.qrNote || '') : '',
+        username: u.username,
+        pass: u.pass
       }).then(res => {
         if (res && res.ok) {
           if (sh) sh.sheetId = res.sheetId;
