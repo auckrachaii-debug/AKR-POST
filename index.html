@@ -1130,6 +1130,12 @@
       callGasPost({ action: 'syncShifts', shopId: currentShopId, shifts });
     }
 
+    function syncOptionsToSheet() {
+      const d = getCurrentShopData();
+      if (!d || !currentShopId) return;
+      callGasPost({ action: 'syncOptions', shopId: currentShopId, options: d.options || {} });
+    }
+
     function resetAllData() {
       localStorage.removeItem(STORAGE_KEY);
       location.reload();
@@ -2438,6 +2444,7 @@
       document.getElementById('new-opt-price').value = '0';
       saveState();
       renderOptions();
+      syncOptionsToSheet();
     }
 
     function deleteOption(id) {
@@ -2446,6 +2453,7 @@
       d.options[currentOptGroup] = d.options[currentOptGroup].filter(o => o.id !== id);
       saveState();
       renderOptions();
+      syncOptionsToSheet();
     }
 
     function linkStockToOption(optId) {
@@ -2458,6 +2466,7 @@
       if (!opt.stockIds.includes(sel.value)) opt.stockIds.push(sel.value);
       saveState();
       renderOptions();
+      syncOptionsToSheet();
     }
 
     function unlinkStockFromOption(optId, stockId) {
@@ -2468,6 +2477,7 @@
       opt.stockIds = opt.stockIds.filter(id => id !== stockId);
       saveState();
       renderOptions();
+      syncOptionsToSheet();
     }
 
     // STOCK
