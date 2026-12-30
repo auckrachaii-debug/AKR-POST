@@ -1740,6 +1740,135 @@
       document.getElementById('auth-view').classList.remove('hidden');
     }
 
+    // AUTH & NAVIGATION
+    function switchAuthTab(tab) {
+      const loginForm = document.getElementById('login-form');
+      const regForm = document.getElementById('register-form');
+      const tabLogin = document.getElementById('tab-login');
+      const tabReg = document.getElementById('tab-register');
+      if (tab === 'login') {
+        if (loginForm) loginForm.classList.remove('hidden');
+        if (regForm) regForm.classList.add('hidden');
+        if (tabLogin) tabLogin.className = 'flex-1 py-2 rounded-xl text-sm accent-btn';
+        if (tabReg) tabReg.className = 'flex-1 py-2 rounded-xl text-sm nav-btn';
+      } else {
+        if (loginForm) loginForm.classList.add('hidden');
+        if (regForm) regForm.classList.remove('hidden');
+        if (tabLogin) tabLogin.className = 'flex-1 py-2 rounded-xl text-sm nav-btn';
+        if (tabReg) tabReg.className = 'flex-1 py-2 rounded-xl text-sm accent-btn';
+      }
+      const authMsg = document.getElementById('auth-msg');
+      const regMsg = document.getElementById('reg-msg');
+      if (authMsg) authMsg.textContent = '';
+      if (regMsg) regMsg.textContent = '';
+    }
+
+    function handleLogin() {
+      const u = ((document.getElementById('login-user') || {}).value || '').trim();
+      const p = ((document.getElementById('login-pass') || {}).value || '').trim();
+      const msgEl = document.getElementById('auth-msg');
+      if (!u || !p) {
+        if (msgEl) msgEl.textContent = 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน';
+        return;
+      }
+      const userObj = state && state.users && state.users[u];
+      if (!userObj || userObj.pass !== p) {
+        if (msgEl) msgEl.textContent = 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
+        return;
+      }
+      if (userObj.approved === false) {
+        if (msgEl) msgEl.textContent = 'บัญชีนี้ยังรอการอนุมัติจากผู้ดูแลระบบ';
+        return;
+      }
+      currentUser = { username: u, ...userObj };
+      currentShopId = userObj.shopId;
+      if (msgEl) msgEl.textContent = '';
+
+      document.getElementById('auth-view').classList.add('hidden');
+      document.getElementById('app-view').classList.remove('hidden');
+
+      const adminBtn = document.getElementById('nav-admin');
+      if (adminBtn) adminBtn.classList.toggle('hidden', currentUser.role !== 'admin');
+
+      refreshHeader();
+      updateKdsBadge();
+      switchView('pos');
+      showToast(`✅ เข้าสู่ระบบสำเร็จ (${u})`);
+    }
+
+    function handleRegister() {
+      const shopName = ((document.getElementById('reg-shop-name') || {}).value || '').trim();
+      const u = ((document.getElementById('reg-user') || {}).value || '').trim();
+      const p = ((document.getElementById('reg-pass') || {}).value || '').trim();
+      const type = ((document.getElementById('reg-type') || {}).value || 'cafe');
+      const qrNote = ((document.getElementById('reg-qr-note') || {}).value || '').trim();
+      const msgEl = document.getElementById('reg-msg');
+
+      if (!shopName || !u || !p) {
+        if (msgEl) {
+          msgEl.className = 'text-xs text-rose-400 text-center';
+          msgEl.textContent = 'กรุณากรอกชื่อร้าน ชื่อผู้ใช้ และรหัสผ่านให้ครบ';
+        }
+        return;
+      }
+      if (state.users[u]) {
+        if (msgEl) {
+          msgEl.className = 'text-xs text-rose-400 text-center';
+          msgEl.textContent = 'ชื่อผู้ใช้นี้มีอยู่แล้ว กรุณาใช้ชื่ออื่น';
+        }
+        return;
+      }
+      const shopId = 'shop_' + Date.now();
+      state.shops[shopId] = {
+        name: shopName,
+        type,
+        ownerPin: DEFAULT_OWNER_PIN,
+        qrNote,
+        channel: 'walkin',
+        gp: 0,
+        menus: [],
+        options: { containers: [], sweetness: [], extras: [] },
+        stock: [],
+        stockLogs: [],
+        expenses: [],
+        deliveryLogs: [],
+        promotions: [],
+        staff: ['เจ้าของร้าน'],
+        orders: [],
+        shiftHistory: [],
+        activeShift: null,
+        cart: []
+      };
+      state.users[u] = { pass: p, role: 'owner', shopId, approved: true };
+      saveState();
+
+      if (msgEl) {
+        msgEl.className = 'text-xs text-emerald-400 text-center';
+        msgEl.textContent = 'สมัครร้านค้าเรียบร้อย! สามารถเข้าสู่ระบบได้ทันที';
+      }
+      showToast('✅ สมัครร้านค้าสำเร็จ');
+      setTimeout(() => {
+        switchAuthTab('login');
+        const loginUser = document.getElementById('login-user');
+        if (loginUser) loginUser.value = u;
+      }, 1000);
+    }
+
+    function switchView(view) {
+      currentView = view;
+      document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
+      const target = document.getElementById('view-' + view);
+      if (target) target.classList.remove('hidden');
+
+      document.querySelectorAll('nav .nav-btn').forEach(btn => btn.classList.remove('active'));
+      const navBtn = document.getElementById('nav-' + view);
+      if (navBtn) navBtn.classList.add('active');
+
+      if (view === 'pos') renderCart();
+      else if (view === 'kitchen' && typeof renderKitchen === 'function') renderKitchen();
+      else if (view === 'pickup' && typeof renderPickup === 'function') renderPickup();
+    }
+
     function openConfirmModal(text, onOk) {
       pendingConfirmCallback = onOk;
       document.getElementById('confirm-modal-text').textContent = text;
