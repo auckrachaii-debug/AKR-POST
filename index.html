@@ -932,6 +932,9 @@
     let lastKnownKdsOrderIds = new Set();
     let pickupSoundEnabled = true;
     let lastKnownPickupOrderIds = new Set();
+    let kdsAlertInitialized = false;
+    let pickupAlertInitialized = false;
+    let isUploadingOrMutating = false;
     let cloudSyncTimer = null;
     let isSyncingFromCloud = false;
     let isPushingToCloud = false;
@@ -1092,14 +1095,43 @@
       return await res.json();
     }
 
+    async function uploadImageToDrive(file, prefix = 'img') {
+      if (!file) return '';
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = async (ev) => {
+          const dataUrl = String((ev && ev.target && ev.target.result) || '');
+          if (!dataUrl) { resolve(''); return; }
+          try {
+            const safeExt = (file.name && file.name.includes('.')) ? file.name.split('.').pop().toLowerCase() : 'jpg';
+            const fileName = `${prefix}_${Date.now()}.${safeExt}`;
+            const res = await callGasPost({ action: 'uploadImage', dataUrl, fileName });
+            if (res && res.ok && res.url) {
+              resolve(res.url);
+            } else {
+              resolve(dataUrl);
+            }
+          } catch (err) {
+            resolve(dataUrl);
+          }
+        };
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      });
+    }
+
     async function pullStateFromCloud(isBackground = false) {
       if (!GAS_WEB_APP_URL) return false;
-      if (isPushingToCloud) return false;
-      if (isBackground && Date.now() - lastCloudPushAt < 8000) return false;
+      if (isPushingToCloud || isUploadingOrMutating) return false;
+      if (isBackground && Date.now() - lastCloudPushAt < 12000) return false;
       if (isBackground && lastCloudPushFailed) return false;
       const localCart = (currentShopId && state && state.shops && state.shops[currentShopId] && Array.isArray(state.shops[currentShopId].cart))
         ? state.shops[currentShopId].cart
         : null;
+      const localOrdersMap = new Map();
+      if (currentShopId && state && state.shops && state.shops[currentShopId] && Array.isArray(state.shops[currentShopId].orders)) {
+        state.shops[currentShopId].orders.forEach(o => { if (o && o.id) localOrdersMap.set(o.id, o); });
+      }
       isSyncingFromCloud = true;
       try {
         const res = await fetch(`${GAS_WEB_APP_URL}?action=getFullState&_t=${Date.now()}`);
@@ -1108,12 +1140,54 @@
           state = json.state;
           if (!state.users) state.users = [];
           if (!state.shops) state.shops = {};
-          if (currentShopId && state.shops[currentShopId] && localCart !== null) {
-            state.shops[currentShopId].cart = localCart;
+          if (currentShopId && state.shops[currentShopId]) {
+            if (localCart !== null) state.shops[currentShopId].cart = localCart;
+            // กันสถานะออเดอร์ในครัว/จัดส่งเด้งกลับจากข้อมูลคลาวด์ที่ตามหลัง
+            if (Array.isArray(state.shops[currentShopId].orders)) {
+              state.shops[currentShopId].orders.forEach(o => {
+                const loc = localOrdersMap.get(o.id);
+                if (!loc) return;
+                if (loc.sentToPickup && !o.sentToPickup) { o.sentToPickup = true; o.sentToPickupAt = loc.sentToPickupAt || o.sentToPickupAt; }
+                if (loc.served && !o.served) { o.served = true; o.servedAt = loc.servedAt || o.servedAt; }
+                if (loc.status === 'cancelled' && o.status !== 'cancelled') { o.status = 'cancelled'; }
+                if (Array.isArray(loc.items) && Array.isArray(o.items)) {
+                  o.items.forEach((it, idx) => { if (loc.items[idx] && loc.items[idx].done) it.done = true; });
+                }
+              });
+            }
           }
           applyTheme();
           if (currentShopId && state.shops[currentShopId]) {
+            const shopData = state.shops[currentShopId];
+            // ตรวจจับออเดอร์ใหม่เพื่อเล่นเสียงแจ้งเตือนอัตโนมัติ (หน้าครัว & หน้าจัดส่ง)
+            const curKdsPending = (shopData.orders || []).filter(o => o.status !== 'cancelled' && !o.sentToPickup && !o.served);
+            const curPickupReady = (shopData.orders || []).filter(o => o.status !== 'cancelled' && o.sentToPickup && !o.served);
+            if (!kdsAlertInitialized) {
+              lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
+              kdsAlertInitialized = true;
+            } else {
+              const hasNewKds = curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id));
+              if (hasNewKds) {
+                playKdsNewOrderAlert();
+                if (currentView === 'kitchen') showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
+              }
+              lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
+            }
+            if (!pickupAlertInitialized) {
+              lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
+              pickupAlertInitialized = true;
+            } else {
+              const hasNewPickup = curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id));
+              if (hasNewPickup) {
+                playPickupNewOrderAlert();
+                if (currentView === 'pickup') showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
+              }
+              lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
+            }
+
             refreshHeader();
+            updateKdsBadge();
+            updatePickupBadge();
             const posPopupEl = document.getElementById('view-pos');
             const isPosPopupOpen = posPopupEl && !posPopupEl.classList.contains('hidden');
             if ((currentView === 'pos' || isPosPopupOpen)) renderPos();
@@ -1282,16 +1356,16 @@
       if (activeNav) activeNav.classList.add('active');
 
       if (view === 'pos') updatePosLauncherBadge();
-      else if (view === 'kitchen') renderKitchen();
-      else if (view === 'pickup') renderPickup();
-      else if (view === 'summary') renderSalesSummary();
-      else if (view === 'shifts') renderShifts();
-      else if (view === 'delivery') renderDelivery();
-      else if (view === 'promotions') renderPromotions();
-      else if (view === 'menu') renderMenu();
-      else if (view === 'options') renderOptions();
-      else if (view === 'stock') renderStock();
-      else if (view === 'admin') renderAdmin();
+      else if (view === 'kitchen') { if (typeof renderKitchen === 'function') renderKitchen(); }
+      else if (view === 'pickup') { if (typeof renderPickup === 'function') renderPickup(); }
+      else if (view === 'summary') { if (typeof renderSalesSummary === 'function') renderSalesSummary(); }
+      else if (view === 'shifts') { if (typeof renderShifts === 'function') renderShifts(); }
+      else if (view === 'delivery') { if (typeof renderDelivery === 'function') renderDelivery(); }
+      else if (view === 'promotions') { if (typeof renderPromotions === 'function') renderPromotions(); }
+      else if (view === 'menu') { if (typeof renderMenu === 'function') renderMenu(); }
+      else if (view === 'options') { if (typeof renderOptions === 'function') renderOptions(); }
+      else if (view === 'stock') { if (typeof renderStock === 'function') renderStock(); }
+      else if (view === 'admin') { if (typeof renderAdmin === 'function') renderAdmin(); }
     }
 
     // ADMIN
@@ -1551,40 +1625,12 @@
       const chosenNames = [];
       let unitPrice = Number(m.price || 0);
       const stockIds = Array.isArray(m.stockIds) ? [...m.stockIds] : [];
-
-      const cRadio = document.querySelector('input[name="opt-container"]:checked');
-      if (cRadio) {
-        const o = (opts.containers || []).find(x => x.id === cRadio.value);
-        if (o) {
-          chosenNames.push(o.name);
-          unitPrice += Number(o.price || 0);
-          if (Array.isArray(o.stockIds)) stockIds.push(...o.stockIds);
-        }
-      }
-      const swRadio = document.querySelector('input[name="opt-sweetness"]:checked');
-      if (swRadio) {
-        const o = (opts.sweetness || []).find(x => x.id === swRadio.value);
-        if (o) {
-          chosenNames.push(o.name);
-          unitPrice += Number(o.price || 0);
-          if (Array.isArray(o.stockIds)) stockIds.push(...o.stockIds);
-        }
-      }
-      document.querySelectorAll('input[name="opt-extra"]:checked').forEach(cb => {
-        const o = (opts.extras || []).find(x => x.id === cb.value);
-        if (o) {
-          chosenNames.push(o.name);
-          unitPrice += Number(o.price || 0);
-          if (Array.isArray(o.stockIds)) stockIds.push(...o.stockIds);
-        }
-      });
-
       if (optionModalMode === 'delivery') {
         delivSelectedItems.push({ menuId: m.id, name: m.name, options: chosenNames, unitPrice: Math.max(0, unitPrice), stockIds });
         closeOptionModal();
         recalcDeliveryGrossFromItems();
         renderDelivery();
-        showToast(`🛵 เพิ่ม ${m.name} พร้อมออฟชั่นแล้ว (รวม ${delivSelectedItems.length} รายการ)`);
+        showToast(`🛵 เพิ่ม ${m.name} พร้อมออฟชั่นแล้ว`);
         return;
       }
       if (!Array.isArray(d.cart)) d.cart = [];
@@ -2320,53 +2366,113 @@
       }
       const filtered = getFilteredShiftHistory();
       const histBox = document.getElementById('shift-history');
-      if (histBox) histBox.innerHTML = filtered.map(s => `<div class="p-3 rounded-xl border space-y-1.5" style="border-color: var(--border-subtle)"><div class="flex items-center justify-between gap-2"><div class="font-bold">👤 ${s.staffName}</div><div class="text-[10px]" style="color: var(--text-muted)">${s.date} • ${s.openedAt || '-'} - ${s.closedAt || '-'}</div></div><div class="flex justify-between"><span style="color: var(--text-muted)">ยอดขายหน้าร้าน</span><span class="font-bold text-amber-500">฿${Number(s.totalSales || 0).toFixed(2)}</span></div><div class="flex justify-end pt-1"><button type="button" onclick="printShiftSummary('${s.id}')" class="px-2.5 py-1 rounded-lg nav-btn text-[11px]">🖨️ พิมพ์สรุป</button></div></div>`).join('') || '<div class="text-center py-6 opacity-60">ไม่มีประวัติกะงานในช่วงที่เลือก</div>';
+      if (histBox) histBox.innerHTML = filtered.map(s => `
+        <div class="p-3 rounded-xl border space-y-1.5" style="border-color: var(--border-subtle)">
+          <div class="flex items-center justify-between gap-2">
+            <div class="font-bold">👤 ${s.staffName}</div>
+            <div class="text-[10px]" style="color: var(--text-muted)">${s.date} • ${s.openedAt || '-'} - ${s.closedAt || '-'}</div>
+          </div>
+          <div class="grid grid-cols-2 gap-1 text-[11px]">
+            <div class="flex justify-between pr-2"><span style="color: var(--text-muted)">เงินสด:</span><b class="text-emerald-500">฿${Number(s.cashSales || 0).toFixed(2)}</b></div>
+            <div class="flex justify-between"><span style="color: var(--text-muted)">โอน/QR:</span><b class="text-sky-500">฿${Number(s.qrSales || 0).toFixed(2)}</b></div>
+            <div class="flex justify-between pr-2"><span style="color: var(--text-muted)">ค้างชำระ:</span><b class="text-amber-500">฿${Number(s.paylaterSales || 0).toFixed(2)}</b></div>
+            <div class="flex justify-between"><span style="color: var(--text-muted)">ออนไลน์สุทธิ:</span><b class="text-emerald-600">฿${Number(s.deliveryNet || 0).toFixed(2)}</b></div>
+          </div>
+          <div class="flex justify-between border-t pt-1" style="border-color: var(--border-subtle)">
+            <span style="color: var(--text-muted)">ยอดขายหน้าร้านรวม</span>
+            <span class="font-bold text-amber-500">฿${Number(s.totalSales || 0).toFixed(2)}</span>
+          </div>
+          <div class="flex justify-between text-[11px]">
+            <span style="color: var(--text-muted)">รวมทั้งหมด (หน้าร้าน + ออนไลน์สุทธิ)</span>
+            <span class="font-bold text-emerald-500">฿${(Number(s.totalSales || 0) + Number(s.deliveryNet || 0)).toFixed(2)}</span>
+          </div>
+          <div class="flex justify-end pt-1"><button type="button" onclick="printShiftSummary('${s.id}')" class="px-2.5 py-1 rounded-lg nav-btn text-[11px]">🖨️ พิมพ์สรุป</button></div>
+        </div>
+      `).join('') || '<div class="text-center py-6 opacity-60">ไม่มีประวัติกะงานในช่วงที่เลือก</div>';
+    }
+    function getFilteredShiftHistory() {
+      const d = getCurrentShopData();
+      if (!d || !Array.isArray(d.shiftHistory)) return [];
+      const fromVal = (document.getElementById('shift-filter-from') || {}).value || '';
+      const toVal = (document.getElementById('shift-filter-to') || {}).value || '';
+      const staffVal = (document.getElementById('shift-filter-staff') || {}).value || '';
+      const filtered = d.shiftHistory.filter(s => {
+        const sDate = String(s.date || '').trim();
+        if (fromVal && sDate && sDate < fromVal) return false;
+        if (toVal && sDate && sDate > toVal) return false;
+        if (staffVal && String(s.staffName || '').trim() !== staffVal) return false;
+        return true;
+      });
+      const sumBox = document.getElementById('shift-filter-summary');
+      if (sumBox) {
+        const totalShifts = filtered.length;
+        const totalWalkin = filtered.reduce((sum, s) => sum + Number(s.totalSales || 0), 0);
+        const totalDelivNet = filtered.reduce((sum, s) => sum + Number(s.deliveryNet || 0), 0);
+        const totalAll = totalWalkin + totalDelivNet;
+        sumBox.innerHTML = `
+          <div class="p-2 rounded-xl border text-center" style="border-color: var(--border-subtle)"><div class="text-[10px]" style="color: var(--text-muted)">จำนวนกะ</div><div class="font-bold text-xs">${totalShifts} กะ</div></div>
+          <div class="p-2 rounded-xl border text-center" style="border-color: var(--border-subtle)"><div class="text-[10px]" style="color: var(--text-muted)">หน้าร้านรวม</div><div class="font-bold text-xs text-amber-500">฿${totalWalkin.toFixed(2)}</div></div>
+          <div class="p-2 rounded-xl border text-center" style="border-color: var(--border-subtle)"><div class="text-[10px]" style="color: var(--text-muted)">ออนไลน์สุทธิ</div><div class="font-bold text-xs text-emerald-500">฿${totalDelivNet.toFixed(2)}</div></div>
+          <div class="p-2 rounded-xl border text-center" style="border-color: var(--border-subtle)"><div class="text-[10px]" style="color: var(--text-muted)">รวมทั้งหมด</div><div class="font-bold text-xs text-sky-500">฿${totalAll.toFixed(2)}</div></div>
+        `;
+      }
+      return filtered;
+    }
+    function resetShiftFilters() {
+      const fromEl = document.getElementById('shift-filter-from');
+      const toEl = document.getElementById('shift-filter-to');
+      const staffEl = document.getElementById('shift-filter-staff');
+      if (fromEl) fromEl.value = '';
+      if (toEl) toEl.value = '';
+      if (staffEl) staffEl.value = '';
+      renderShifts();
+    }
+    function exportShiftsXlsx() {
+      if (typeof XLSX === 'undefined') { showToast('⚠️ ไม่สามารถโหลดไลบรารี XLSX ได้', 'error'); return; }
+      const filtered = getFilteredShiftHistory();
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filtered.map(s => ({
+        'วันที่': s.date || '',
+        'เปิดกะ': s.openedAt || '',
+        'ปิดกะ': s.closedAt || '',
+        'พนักงาน': s.staffName || '',
+        'เงินสดเริ่มต้น': Number(s.openingCash || 0),
+        'เงินสด': Number(s.cashSales || 0),
+        'โอน/QR': Number(s.qrSales || 0),
+        'ค้างชำระ': Number(s.paylaterSales || 0),
+        'หน้าร้านรวม': Number(s.totalSales || 0),
+        'ออนไลน์สุทธิ': Number(s.deliveryNet || 0),
+        'รวมทั้งหมด': Number(s.totalSales || 0) + Number(s.deliveryNet || 0)
+      }))), 'Shifts');
+      XLSX.writeFile(wb, `shifts_${getLocalTodayIso()}.xlsx`);
     }
     function printShiftSummary(shiftId) {
       const d = getCurrentShopData(); if (!d) return;
       const s = shiftId === 'active' ? d.activeShift : (d.shiftHistory || []).find(x => x.id === shiftId); if (!s) return;
       const expected = (s.openingCash || 0) + (s.cashSales || 0);
-      document.getElementById('print-area').innerHTML = `<div class="text-center font-bold text-sm">${d.name}</div><div class="text-center text-[11px] font-bold">ใบสรุปปิดกะงาน</div><div class="text-center text-[10px] mb-2">วันที่ ${s.date} • ${s.openedAt || '-'} - ${s.closedAt || 'กำลังเปิดกะ'}</div><div class="border-t border-b py-2 space-y-1"><div class="flex justify-between"><span>พนักงาน</span><span>${s.staffName}</span></div><div class="flex justify-between"><span>เงินสดเริ่มต้น</span><span>฿${Number(s.openingCash || 0).toFixed(2)}</span></div><div class="flex justify-between"><span>ยอดขายเงินสด</span><span>฿${Number(s.cashSales || 0).toFixed(2)}</span></div><div class="flex justify-between"><span>ยอดขายโอน/QR</span><span>฿${Number(s.qrSales || 0).toFixed(2)}</span></div><div class="flex justify-between font-bold text-sm pt-1"><span>ยอดขายหน้าร้านรวม</span><span>฿${Number(s.totalSales || 0).toFixed(2)}</span></div><div class="flex justify-between pt-1"><span>เงินสดที่ควรมี</span><span>฿${expected.toFixed(2)}</span></div></div>`;
+      const delivGross = Number(s.deliveryGross || 0);
+      const delivGp = Number(s.deliveryGp || 0);
+      const delivNet = Number(s.deliveryNet || 0);
+      const grandTotal = Number(s.totalSales || 0) + delivNet;
+      document.getElementById('print-area').innerHTML = `
+        <div class="text-center font-bold text-sm">${d.name}</div>
+        <div class="text-center text-[11px] font-bold">ใบสรุปปิดกะงาน</div>
+        <div class="text-center text-[10px] mb-2">วันที่ ${s.date} • ${s.openedAt || '-'} - ${s.closedAt || 'กำลังเปิดกะ'}</div>
+        <div class="border-t border-b py-2 space-y-1">
+          <div class="flex justify-between"><span>พนักงาน</span><span>${s.staffName}</span></div>
+          <div class="flex justify-between"><span>เงินสดเริ่มต้น</span><span>฿${Number(s.openingCash || 0).toFixed(2)}</span></div>
+          <div class="flex justify-between"><span>ยอดขายเงินสด</span><span>฿${Number(s.cashSales || 0).toFixed(2)}</span></div>
+          <div class="flex justify-between"><span>ยอดขายโอน/QR</span><span>฿${Number(s.qrSales || 0).toFixed(2)}</span></div>
+          <div class="flex justify-between"><span>ยอดค้างชำระ</span><span>฿${Number(s.paylaterSales || 0).toFixed(2)}</span></div>
+          <div class="flex justify-between font-bold pt-1 border-t"><span>ยอดขายหน้าร้านรวม</span><span>฿${Number(s.totalSales || 0).toFixed(2)}</span></div>
+          <div class="flex justify-between pt-1"><span>ยอดออนไลน์รวม (ก่อนหัก GP)</span><span>฿${delivGross.toFixed(2)}</span></div>
+          <div class="flex justify-between"><span>หัก GP ออนไลน์</span><span>-฿${delivGp.toFixed(2)}</span></div>
+          <div class="flex justify-between font-bold"><span>ยอดออนไลน์สุทธิ</span><span>฿${delivNet.toFixed(2)}</span></div>
+          <div class="flex justify-between font-bold text-sm pt-1 border-t"><span>รวมสุทธิทั้งหมด</span><span>฿${grandTotal.toFixed(2)}</span></div>
+          <div class="flex justify-between pt-1"><span>เงินสดที่ควรมีในลิ้นชัก</span><span>฿${expected.toFixed(2)}</span></div>
+        </div>
+      `;
       document.getElementById('print-modal').classList.remove('hidden');
-    }
-    function resetShiftFilters() { ['shift-filter-from', 'shift-filter-to', 'shift-filter-staff'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; }); renderShifts(); }
-    function getFilteredShiftHistory() {
-      const d = getCurrentShopData(); if (!d) return [];
-      const from = (document.getElementById('shift-filter-from') || {}).value || '';
-      const to = (document.getElementById('shift-filter-to') || {}).value || '';
-      const staff = (document.getElementById('shift-filter-staff') || {}).value || '';
-      return (d.shiftHistory || []).filter(s => (!from || s.date >= from) && (!to || s.date <= to) && (!staff || s.staffName === staff));
-    }
-    function exportShiftsXlsx() {
-      if (typeof XLSX === 'undefined') { showToast('⚠️ ไม่สามารถโหลดไลบรารี XLSX ได้', 'error'); return; }
-      const rows = getFilteredShiftHistory().map(s => ({ 'วันที่': s.date, 'เวลาเปิด': s.openedAt, 'เวลาปิด': s.closedAt || '', 'พนักงาน': s.staffName, 'เงินเริ่มต้น': Number(s.openingCash || 0), 'ยอดเงินสด': Number(s.cashSales || 0), 'ยอดโอน/QR': Number(s.qrSales || 0), 'ยอดขายหน้าร้านรวม': Number(s.totalSales || 0), 'เดลิเวอรี (สุทธิ)': Number(s.deliveryNet || 0) }));
-      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Shifts'); XLSX.writeFile(wb, `shifts_${getLocalTodayIso()}.xlsx`);
-    }
-
-    // MENU
-    async function uploadImageToDrive(file, namePrefix = 'img') {
-      if (!file) return '';
-      return new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = async () => {
-          const dataUrl = String(reader.result || '');
-          try {
-            const res = await callGasPost({ action: 'uploadImage', dataUrl, fileName: `${namePrefix}_${Date.now()}.jpg` });
-            resolve((res && res.ok && res.url) ? res.url : dataUrl);
-          } catch (e) { resolve(dataUrl); }
-        };
-        reader.onerror = () => resolve('');
-        reader.readAsDataURL(file);
-      });
-    }
-    function updateMenuCategoryDatalist() {
-      const d = getCurrentShopData(); const dl = document.getElementById('menu-category-datalist'); if (!d || !dl) return;
-      dl.innerHTML = [...new Set((d.menus || []).map(m => m.cat || 'ทั่วไป'))].map(c => `<option value="${c}"></option>`).join('');
-    }
-    function renderMenu() {
-      const d = getCurrentShopData(); const box = document.getElementById('menu-list'); if (!d || !box) return;
-      updateMenuCategoryDatalist();
-      box.innerHTML = (d.menus || []).map(m => `<div class="surface-card rounded-2xl p-3 space-y-2 border" style="border-color: var(--border-subtle)"><div class="w-full h-24 rounded-xl flex items-center justify-center overflow-hidden" style="background: var(--bg-input)">${m.img ? `<img src="${m.img}" class="w-full h-full object-cover" alt="${m.name}" />` : `<span class="text-4xl">${m.emoji || '🍽️'}</span>`}</div><div class="font-bold text-sm truncate">${m.name}</div><div class="flex items-center justify-between text-xs"><span style="color: var(--text-muted)">${m.cat || 'ทั่วไป'}</span><span class="font-bold text-amber-500">฿${Number(m.price || 0).toFixed(2)}</span></div><div class="flex gap-1.5 pt-1"><button type="button" onclick="openEditMenuModal('${m.id}')" class="flex-1 py-1.5 rounded-xl nav-btn text-xs font-bold">✏️ แก้ไข</button><button type="button" onclick="deleteMenuItem('${m.id}')" class="px-3 py-1.5 rounded-xl bg-rose-500/20 text-rose-400 text-xs font-bold">ลบ</button></div></div>`).join('') || '<div class="col-span-full text-center py-10 text-xs opacity-60">ยังไม่มีเมนู</div>';
     }
     async function addMenuItem() {
       const d = getCurrentShopData(); if (!d) return;
@@ -2374,214 +2480,135 @@
       const catEl = document.getElementById('new-menu-cat'); const emojiEl = document.getElementById('new-menu-emoji'); const imgEl = document.getElementById('new-menu-img');
       const name = (nameEl ? nameEl.value : '').trim(); if (!name) { showToast('⚠️ กรุณากรอกชื่อเมนู', 'warn'); return; }
       let img = ''; const imgFile = imgEl && imgEl.files ? imgEl.files[0] : null;
-      if (imgFile) { showToast('⏳ กำลังอัปโหลดรูปเมนู...'); img = await uploadImageToDrive(imgFile, 'menu_' + (currentShopId || 'shop')); }
-      if (!Array.isArray(d.menus)) d.menus = [];
-      d.menus.unshift({ id: 'm_' + Date.now(), name, price: Math.max(0, Number(priceEl ? priceEl.value : 0) || 0), cat: (catEl ? catEl.value : '').trim() || 'ทั่วไป', emoji: (emojiEl ? emojiEl.value : '').trim() || '🍽️', img, stockIds: [] });
-      if (nameEl) nameEl.value = ''; if (priceEl) priceEl.value = ''; if (catEl) catEl.value = ''; if (emojiEl) emojiEl.value = ''; if (imgEl) imgEl.value = '';
-      saveState(); renderMenu(); showToast(`✅ เพิ่มเมนู "${name}" เรียบร้อย`);
+      isUploadingOrMutating = true;
+      try {
+        if (imgFile) {
+          showToast('⏳ กำลังอัปโหลดรูปเมนู...');
+          img = await uploadImageToDrive(imgFile, 'menu_' + (currentShopId || 'shop'));
+        }
+        const shopNow = getCurrentShopData(); if (!shopNow) return;
+        if (!Array.isArray(shopNow.menus)) shopNow.menus = [];
+        shopNow.menus.unshift({ id: 'm_' + Date.now(), name, price: Math.max(0, Number(priceEl ? priceEl.value : 0) || 0), cat: (catEl ? catEl.value : '').trim() || 'ทั่วไป', emoji: (emojiEl ? emojiEl.value : '').trim() || '🍽️', img, stockIds: [] });
+        if (nameEl) nameEl.value = ''; if (priceEl) priceEl.value = ''; if (catEl) catEl.value = ''; if (emojiEl) emojiEl.value = ''; if (imgEl) imgEl.value = '';
+        lastCloudPushAt = Date.now();
+        saveState();
+        renderMenu();
+        showToast(`✅ เพิ่มเมนู "${name}" เรียบร้อย`);
+      } finally {
+        isUploadingOrMutating = false;
+      }
     }
-    function deleteMenuItem(id) {
-      const d = getCurrentShopData(); if (!d) return;
-      openConfirmModal('ยืนยันลบเมนูนี้?', () => { d.menus = (d.menus || []).filter(x => x.id !== id); saveState(); renderMenu(); showToast('🗑️ ลบเมนูเรียบร้อย'); });
+    function renderMenu() {
+      const d = getCurrentShopData();
+      const box = document.getElementById('menu-list');
+      const datalist = document.getElementById('menu-category-datalist');
+      if (!d || !box) return;
+      const menus = d.menus || [];
+      if (datalist) {
+        const cats = [...new Set(menus.map(m => m.cat || 'ทั่วไป'))];
+        datalist.innerHTML = cats.map(c => `<option value="${c}"></option>`).join('');
+      }
+      box.innerHTML = menus.map(m => {
+        const stockCount = Array.isArray(m.stockIds) ? m.stockIds.length : 0;
+        return `
+          <div class="surface-card rounded-2xl p-2.5 flex flex-col gap-1.5 border" style="border-color: var(--border-subtle)">
+            <div class="w-full h-24 rounded-xl flex items-center justify-center overflow-hidden" style="background: var(--bg-input)">
+              ${m.img ? `<img src="${m.img}" class="w-full h-full object-cover" alt="${m.name}" />` : `<span class="text-4xl">${m.emoji || '🍽️'}</span>`}
+            </div>
+            <div class="font-bold text-sm truncate">${m.name}</div>
+            <div class="text-[11px]" style="color: var(--text-muted)">${m.cat || 'ทั่วไป'}${stockCount > 0 ? ` • ผูกสต๊อก ${stockCount}` : ''}</div>
+            <div class="font-bold text-amber-500 text-sm">฿${Number(m.price || 0).toFixed(2)}</div>
+            <div class="flex gap-1 pt-1">
+              <button type="button" onclick="openEditMenuModal('${m.id}')" class="flex-1 py-1 rounded-lg nav-btn text-[11px] font-bold">✏️ แก้ไข</button>
+              <button type="button" onclick="deleteMenuItem('${m.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-400 text-[11px] font-bold">ลบ</button>
+            </div>
+          </div>
+        `;
+      }).join('') || '<div class="col-span-full text-center py-8 text-xs opacity-60">ยังไม่มีเมนูสินค้า</div>';
     }
     function openEditMenuModal(id) {
-      const d = getCurrentShopData(); const m = d ? (d.menus || []).find(x => x.id === id) : null; if (!m) return;
+      const d = getCurrentShopData(); if (!d) return;
+      const m = (d.menus || []).find(x => x.id === id); if (!m) return;
       pendingEditMenuImg = undefined;
-      document.getElementById('edit-menu-id').value = m.id; document.getElementById('edit-menu-name').value = m.name || '';
-      document.getElementById('edit-menu-price').value = Number(m.price || 0); document.getElementById('edit-menu-cat').value = m.cat || 'ทั่วไป'; document.getElementById('edit-menu-emoji').value = m.emoji || '🍽️';
-      const preview = document.getElementById('edit-menu-img-preview'); const clearBtn = document.getElementById('edit-menu-img-clear');
-      if (m.img) { preview.src = m.img; preview.classList.remove('hidden'); clearBtn.classList.remove('hidden'); } else { preview.classList.add('hidden'); clearBtn.classList.add('hidden'); }
-      const stBox = document.getElementById('edit-menu-stock-checkboxes');
-      if (stBox) {
+      document.getElementById('edit-menu-id').value = m.id;
+      document.getElementById('edit-menu-name').value = m.name || '';
+      document.getElementById('edit-menu-price').value = Number(m.price || 0);
+      document.getElementById('edit-menu-cat').value = m.cat || 'ทั่วไป';
+      document.getElementById('edit-menu-emoji').value = m.emoji || '🍽️';
+      const fileInp = document.getElementById('edit-menu-img');
+      if (fileInp) fileInp.value = '';
+      const prev = document.getElementById('edit-menu-img-preview');
+      const clearBtn = document.getElementById('edit-menu-img-clear');
+      if (prev && clearBtn) {
+        if (m.img) {
+          prev.src = m.img;
+          prev.classList.remove('hidden');
+          clearBtn.classList.remove('hidden');
+        } else {
+          prev.classList.add('hidden');
+          clearBtn.classList.add('hidden');
+        }
+      }
+      const stockBox = document.getElementById('edit-menu-stock-checkboxes');
+      if (stockBox) {
         const linked = Array.isArray(m.stockIds) ? m.stockIds : [];
-        stBox.innerHTML = (d.stock || []).map(s => `<label class="flex items-center gap-2 text-xs cursor-pointer"><input type="checkbox" name="edit-menu-stock-cb" value="${s.id}" ${linked.includes(s.id) ? 'checked' : ''} /><span>${s.name} (คงเหลือ ${s.qty} ${s.unit || 'ชิ้น'})</span></label>`).join('') || '<div class="text-[11px] opacity-60">ยังไม่มีรายการสต๊อก</div>';
+        stockBox.innerHTML = (d.stock || []).length > 0
+          ? d.stock.map(s => `<label class="flex items-center gap-2 p-1.5 rounded-lg border cursor-pointer text-xs" style="border-color: var(--border-subtle)"><input type="checkbox" name="edit-menu-stock-cb" value="${s.id}" ${linked.includes(s.id) ? 'checked' : ''} /> <span>${s.name} (${s.qty} ${s.unit || 'ชิ้น'})</span></label>`).join('')
+          : '<div class="text-xs opacity-60">ยังไม่มีรายการสต๊อก</div>';
       }
       document.getElementById('edit-menu-modal').classList.remove('hidden');
     }
-    function closeEditMenuModal() { document.getElementById('edit-menu-modal').classList.add('hidden'); pendingEditMenuImg = undefined; }
-    function clearEditMenuImage() { pendingEditMenuImg = ''; document.getElementById('edit-menu-img-preview').classList.add('hidden'); document.getElementById('edit-menu-img-clear').classList.add('hidden'); }
+    function closeEditMenuModal() {
+      document.getElementById('edit-menu-modal').classList.add('hidden');
+      pendingEditMenuImg = undefined;
+    }
+    function clearEditMenuImage() {
+      pendingEditMenuImg = '';
+      const prev = document.getElementById('edit-menu-img-preview');
+      const clearBtn = document.getElementById('edit-menu-img-clear');
+      const fileInp = document.getElementById('edit-menu-img');
+      if (prev) prev.classList.add('hidden');
+      if (clearBtn) clearBtn.classList.add('hidden');
+      if (fileInp) fileInp.value = '';
+    }
     async function saveEditMenu() {
       const d = getCurrentShopData(); if (!d) return;
-      const m = (d.menus || []).find(x => x.id === document.getElementById('edit-menu-id').value); if (!m) return;
-      const name = (document.getElementById('edit-menu-name').value || '').trim(); if (!name) { showToast('⚠️ กรุณากรอกชื่อเมนู', 'warn'); return; }
-      m.name = name; m.price = Math.max(0, Number(document.getElementById('edit-menu-price').value || 0) || 0);
-      m.cat = (document.getElementById('edit-menu-cat').value || '').trim() || 'ทั่วไป'; m.emoji = (document.getElementById('edit-menu-emoji').value || '').trim() || '🍽️';
-      m.stockIds = Array.from(document.querySelectorAll('input[name="edit-menu-stock-cb"]:checked')).map(cb => cb.value);
-      const imgInp = document.getElementById('edit-menu-img');
-      if (imgInp && imgInp.files && imgInp.files[0]) m.img = await uploadImageToDrive(imgInp.files[0], 'menu_' + (currentShopId || 'shop'));
-      else if (pendingEditMenuImg === '') m.img = '';
-      closeEditMenuModal(); saveState(); renderMenu(); showToast(`✅ บันทึก "${m.name}" เรียบร้อย`);
-    }
-
-    // SALES SUMMARY
-    function toggleSummaryFilterMode() {
-      const mode = (document.getElementById('summary-filter-mode') || {}).value || 'day';
-      document.getElementById('summary-date-filter').classList.toggle('hidden', mode !== 'day');
-      const mEl = document.getElementById('summary-month-filter'); mEl.classList.toggle('hidden', mode !== 'month'); if (mode === 'month' && !mEl.value) mEl.value = getLocalTodayIso().slice(0, 7);
-      const yEl = document.getElementById('summary-year-filter'); yEl.classList.toggle('hidden', mode !== 'year'); if (mode === 'year' && !yEl.value) yEl.value = getLocalTodayIso().slice(0, 4);
-      if (mode !== 'day' && cachedHistoryOrders.length === 0) loadOrdersHistoryFromCloud(false);
-      renderSalesSummary();
-    }
-    async function loadOrdersHistoryFromCloud(showMsg = true) {
-      if (!GAS_WEB_APP_URL || !currentShopId || isLoadingHistory) return;
-      isLoadingHistory = true;
+      const id = (document.getElementById('edit-menu-id') || {}).value || '';
+      const m = (d.menus || []).find(x => x.id === id); if (!m) return;
+      const name = ((document.getElementById('edit-menu-name') || {}).value || '').trim();
+      if (!name) { showToast('⚠️ กรุณากรอกชื่อเมนู', 'warn'); return; }
+      isUploadingOrMutating = true;
       try {
-        const res = await fetch(`${GAS_WEB_APP_URL}?action=getOrdersHistory&shopId=${encodeURIComponent(currentShopId)}&_t=${Date.now()}`);
-        const json = await res.json();
-        if (json && json.ok && Array.isArray(json.orders)) {
-          cachedHistoryOrders = json.orders;
-          if (showMsg) showToast(`📜 โหลดประวัติบิลเก่า ${cachedHistoryOrders.length} รายการแล้ว`);
-          renderSalesSummary();
-        } else if (showMsg) {
-          showToast('⚠️ ไม่พบข้อมูลประวัติบิลเก่า', 'warn');
+        const fileInp = document.getElementById('edit-menu-img');
+        const imgFile = fileInp && fileInp.files ? fileInp.files[0] : null;
+        if (imgFile) {
+          showToast('⏳ กำลังอัปโหลดรูปเมนู...');
+          m.img = await uploadImageToDrive(imgFile, 'menu_' + (currentShopId || 'shop'));
+        } else if (pendingEditMenuImg === '') {
+          m.img = '';
         }
-      } catch (e) {
-        if (showMsg) showToast('⚠️ ดึงประวัติบิลเก่าไม่สำเร็จ', 'error');
+        m.name = name;
+        m.price = Math.max(0, Number((document.getElementById('edit-menu-price') || {}).value || 0) || 0);
+        m.cat = ((document.getElementById('edit-menu-cat') || {}).value || '').trim() || 'ทั่วไป';
+        m.emoji = ((document.getElementById('edit-menu-emoji') || {}).value || '').trim() || '🍽️';
+        m.stockIds = Array.from(document.querySelectorAll('input[name="edit-menu-stock-cb"]:checked')).map(cb => cb.value);
+        lastCloudPushAt = Date.now();
+        closeEditMenuModal();
+        saveState();
+        renderMenu();
+        showToast(`✅ แก้ไขเมนู "${m.name}" เรียบร้อย`);
       } finally {
-        isLoadingHistory = false;
+        isUploadingOrMutating = false;
       }
     }
-    function matchesSummaryPeriod(itemDate) {
-      const mode = (document.getElementById('summary-filter-mode') || {}).value || 'day';
-      if (mode === 'all') return true;
-      if (mode === 'year') { const y = String((document.getElementById('summary-year-filter') || {}).value || '').trim(); return !y || String(itemDate || '').startsWith(y); }
-      if (mode === 'month') { const m = (document.getElementById('summary-month-filter') || {}).value || ''; return !m || String(itemDate || '').startsWith(m); }
-      const d = (document.getElementById('summary-date-filter') || {}).value || ''; return !d || itemDate === d;
-    }
-    function getSummaryPeriodLabel() {
-      const mode = (document.getElementById('summary-filter-mode') || {}).value || 'day';
-      if (mode === 'all') return 'ทั้งหมด';
-      if (mode === 'year') return `ปี ${(document.getElementById('summary-year-filter') || {}).value || ''}`;
-      if (mode === 'month') return `เดือน ${(document.getElementById('summary-month-filter') || {}).value || ''}`;
-      return (document.getElementById('summary-date-filter') || {}).value || 'ทั้งหมด';
-    }
-    function clearSummaryDateFilter() { document.getElementById('summary-filter-mode').value = 'all'; toggleSummaryFilterMode(); }
-    function getFilteredSummaryOrders() {
-      const d = getCurrentShopData();
-      if (!d) return [];
-      const currentOrders = Array.isArray(d.orders) ? d.orders : [];
-      const map = new Map();
-      [...currentOrders, ...cachedHistoryOrders].forEach(o => {
-        if (o && o.id && !map.has(o.id)) map.set(o.id, o);
+    function deleteMenuItem(id) {
+      const d = getCurrentShopData(); if (!d) return;
+      openConfirmModal('ยืนยันลบเมนูนี้?', () => {
+        d.menus = (d.menus || []).filter(x => x.id !== id);
+        saveState();
+        renderMenu();
+        showToast('🗑️ ลบเมนูแล้ว');
       });
-      return Array.from(map.values()).filter(o => matchesSummaryPeriod(o.date));
-    }
-    function getFilteredSummaryDeliveries() { const d = getCurrentShopData(); return d ? (d.deliveryLogs || []).filter(l => matchesSummaryPeriod(l.date)) : []; }
-    function getFilteredSummaryExpenses() { const d = getCurrentShopData(); return d ? (d.expenses || []).filter(ex => matchesSummaryPeriod(ex.date)) : []; }
-    function cancelOrder(orderId) {
-      const d = getCurrentShopData(); if (!d) return;
-      const o = (d.orders || []).find(x => x.id === orderId); if (!o || o.status === 'cancelled') return;
-      openConfirmModal(`ยืนยันยกเลิกบิล #${o.orderNo} และคืนสต๊อก?`, () => {
-        o.status = 'cancelled';
-        (o.items || []).forEach(item => { (item.stockIds || []).forEach(sid => { const st = (d.stock || []).find(x => x.id === sid); if (st) { st.qty = Number(st.qty || 0) + 1; logStockMovement(d, st, 1, `คืนสต๊อก ยกเลิกบิล #${o.orderNo}`); } }); });
-        saveState(); renderSalesSummary();
-      });
-    }
-    function renderSalesSummary() {
-      const d = getCurrentShopData(); if (!d) return;
-      const cards = document.getElementById('summary-cards');
-      const pnlCards = document.getElementById('summary-pnl-cards');
-      const delivBar = document.getElementById('summary-delivery-cards');
-      const expCol = document.getElementById('summary-expense-col'); const leftCol = document.getElementById('summary-left-col');
-      const toggleBtn = document.getElementById('owner-pnl-toggle-btn');
-      if (toggleBtn) toggleBtn.textContent = ownerPnlUnlocked ? '🔒 ล็อกซ่อนกำไร/ค่าใช้จ่าย' : '🔐 ปลดล็อกเจ้าของร้าน (P&L)';
-      if (cards) cards.classList.toggle('hidden', !ownerPnlUnlocked);
-      if (expCol) expCol.classList.toggle('hidden', !ownerPnlUnlocked);
-      if (leftCol) leftCol.className = ownerPnlUnlocked ? 'lg:col-span-2 space-y-4' : 'lg:col-span-3 space-y-4';
-      const orders = getFilteredSummaryOrders();
-      const active = orders.filter(o => o.status !== 'cancelled');
-      const cancelled = orders.filter(o => o.status === 'cancelled');
-      const totalSales = active.reduce((s, o) => s + Number(o.total || 0), 0);
-      const cashSales = active.filter(o => o.payment === 'cash').reduce((s, o) => s + Number(o.total || 0), 0);
-      const qrSales = active.filter(o => o.payment === 'qr').reduce((s, o) => s + Number(o.total || 0), 0);
-      const paylaterSales = active.filter(o => o.payment === 'paylater').reduce((s, o) => s + Number(o.total || 0), 0);
-      const deliveries = getFilteredSummaryDeliveries();
-      const delivGross = deliveries.reduce((s, l) => s + Number(l.gross || 0), 0);
-      const delivNet = deliveries.reduce((s, l) => s + Number(l.net || 0), 0);
-      const expenses = getFilteredSummaryExpenses(); const totalExpenses = expenses.reduce((s, ex) => s + Number(ex.amount || 0), 0);
-      const grandTotal = totalSales + delivNet; const netProfit = grandTotal - totalExpenses;
-
-      // การ์ดสรุปยอดขายหน้าร้าน + จำนวนออเดอร์ (แสดงตลอดเวลา ไม่ต้องปลดล็อก PIN)
-      if (pnlCards) {
-        pnlCards.innerHTML = `
-          <div class="surface-card rounded-2xl p-3.5 border-2 border-amber-500/50">
-            <div class="text-xs font-bold" style="color: var(--text-muted)">💰 ยอดขายหน้าร้านรวม (${getSummaryPeriodLabel()})</div>
-            <div class="text-2xl font-extrabold text-amber-500">฿${totalSales.toFixed(2)}</div>
-            <div class="text-[11px] pt-0.5" style="color: var(--text-muted)">สด ฿${cashSales.toFixed(2)} • QR ฿${qrSales.toFixed(2)}${paylaterSales > 0 ? ` • ค้างจ่าย ฿${paylaterSales.toFixed(2)}` : ''}</div>
-          </div>
-          <div class="surface-card rounded-2xl p-3.5 border-2 border-sky-500/50">
-            <div class="text-xs font-bold" style="color: var(--text-muted)">🧾 จำนวนออเดอร์ทั้งหมด</div>
-            <div class="text-2xl font-extrabold text-sky-500">${active.length} <span class="text-sm font-bold">บิล</span></div>
-            <div class="text-[11px] pt-0.5" style="color: var(--text-muted)">ทั้งหมด ${orders.length} บิล${cancelled.length > 0 ? ` (ยกเลิก ${cancelled.length} บิล)` : ''}</div>
-          </div>
-          <div class="surface-card rounded-2xl p-3.5 border-2 border-emerald-500/50">
-            <div class="text-xs font-bold" style="color: var(--text-muted)">🛵 ยอดเดลิเวอรี (สุทธิ)</div>
-            <div class="text-2xl font-extrabold text-emerald-500">฿${delivNet.toFixed(2)}</div>
-            <div class="text-[11px] pt-0.5" style="color: var(--text-muted)">${deliveries.length} รายการ (ก่อนหัก GP ฿${delivGross.toFixed(2)})</div>
-          </div>
-        `;
-      }
-      if (delivBar) {
-        delivBar.innerHTML = `
-          <span>💵 เงินสด: <b class="text-emerald-500">฿${cashSales.toFixed(2)}</b></span>
-          <span>📱 โอน/QR: <b class="text-sky-500">฿${qrSales.toFixed(2)}</b></span>
-          <span>⏳ ค้างชำระ: <b class="text-amber-500">฿${paylaterSales.toFixed(2)}</b></span>
-          <span>📊 รวมขายหน้าร้าน + เดลิเวอรีสุทธิ: <b class="text-amber-500">฿${grandTotal.toFixed(2)}</b></span>
-        `;
-      }
-      if (cards) cards.innerHTML = `<div class="surface-card rounded-2xl p-4 border-2 ${netProfit >= 0 ? 'border-emerald-500/70' : 'border-rose-500/70'}"><div class="text-xs font-bold" style="color: var(--text-muted)">${netProfit >= 0 ? '📈 กำไรสุทธิ' : '📉 ขาดทุนสุทธิ'}</div><div class="text-3xl font-bold ${netProfit >= 0 ? 'text-emerald-500' : 'text-rose-600'}">฿${netProfit.toFixed(2)}</div></div><div class="surface-card rounded-2xl p-4"><div class="text-xs font-bold" style="color: var(--text-muted)">💰 รายรับรวม</div><div class="text-2xl font-bold text-amber-500">฿${grandTotal.toFixed(2)}</div></div><div class="surface-card rounded-2xl p-4"><div class="text-xs font-bold" style="color: var(--text-muted)">💸 ค่าใช้จ่าย</div><div class="text-2xl font-bold text-rose-500">-฿${totalExpenses.toFixed(2)}</div></div>`;
-      const tbody = document.getElementById('summary-orders-body');
-      if (tbody) tbody.innerHTML = orders.map(o => `<tr class="border-b ${o.status === 'cancelled' ? 'opacity-50 line-through' : ''}" style="border-color: var(--border-subtle)"><td class="py-2 pr-3 font-bold">#${o.orderNo}</td><td class="py-2 pr-3">${o.date} ${o.time}</td><td class="py-2 pr-3">${o.channel}</td><td class="py-2 pr-3">${o.payment}</td><td class="py-2 pr-3 font-bold">฿${Number(o.total || 0).toFixed(2)}</td><td class="py-2 pr-3">${o.status === 'cancelled' ? 'ยกเลิก' : 'สำเร็จ'}</td><td class="py-2 flex gap-1"><button onclick="openReceiptModal(getCurrentShopData().orders.find(x=>x.id==='${o.id}'))" class="px-2 py-1 rounded nav-btn">🖨️</button>${o.status !== 'cancelled' ? `<button onclick="cancelOrder('${o.id}')" class="px-2 py-1 rounded bg-rose-500/20 text-rose-400">ยกเลิก</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="py-6 text-center opacity-60">ไม่มีรายการขาย</td></tr>';
-      const dBody = document.getElementById('summary-delivery-body');
-      if (dBody) dBody.innerHTML = deliveries.map(l => `<tr class="border-b" style="border-color: var(--border-subtle)"><td class="py-2 pr-3 font-bold">${l.platform}</td><td class="py-2 pr-3">${l.date} ${l.time}</td><td class="py-2 pr-3">${l.shiftStaff || '-'}</td><td class="py-2 pr-3">฿${Number(l.gross || 0).toFixed(2)}</td><td class="py-2 pr-3 text-rose-400">-฿${Number(l.gpAmt || 0).toFixed(2)}</td><td class="py-2 pr-3 font-bold text-emerald-500">฿${Number(l.net || 0).toFixed(2)}</td><td class="py-2 pr-3">${l.note || '-'}</td><td class="py-2"><button onclick="cancelDeliveryLog('${l.id}')" class="px-2 py-1 rounded bg-rose-500/20 text-rose-400">ยกเลิก</button></td></tr>`).join('') || '<tr><td colspan="8" class="py-6 text-center opacity-60">ไม่มีรายการเดลิเวอรี</td></tr>';
-      const expBody = document.getElementById('summary-expenses-body');
-      if (expBody) expBody.innerHTML = expenses.map(ex => `<div class="p-2 rounded-xl border" style="border-color: var(--border-subtle)"><div class="flex justify-between"><b>${ex.title}</b><b class="text-rose-500">-฿${Number(ex.amount || 0).toFixed(2)}</b></div><div class="text-[10px]" style="color: var(--text-muted)">${ex.date} • ${ex.cat}</div></div>`).join('') || '<div class="text-center py-6 opacity-60">ไม่มีค่าใช้จ่าย</div>';
-    }
-    function exportSummaryXlsx() {
-      if (typeof XLSX === 'undefined') { showToast('⚠️ ไม่สามารถโหลดไลบรารี XLSX ได้', 'error'); return; }
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(getFilteredSummaryOrders().map(o => ({ 'เลขบิล': '#' + o.orderNo, 'วันที่': o.date, 'เวลา': o.time, 'ยอดสุทธิ': Number(o.total || 0), 'ชำระ': o.payment, 'สถานะ': o.status }))), 'POS_Orders');
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(getFilteredSummaryDeliveries().map(l => ({ 'แพลตฟอร์ม': l.platform, 'วันที่': l.date, 'ยอดรวม': Number(l.gross || 0), 'สุทธิ': Number(l.net || 0) }))), 'Delivery');
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(getFilteredSummaryExpenses().map(ex => ({ 'วันที่': ex.date, 'รายการ': ex.title, 'จำนวน': Number(ex.amount || 0) }))), 'Expenses');
-      XLSX.writeFile(wb, `sales_summary_${getLocalTodayIso()}.xlsx`);
-    }
-    function printSalesSummary() {
-      const d = getCurrentShopData(); if (!d) return;
-      const total = getFilteredSummaryOrders().filter(o => o.status !== 'cancelled').reduce((s, o) => s + Number(o.total || 0), 0);
-      document.getElementById('print-area').innerHTML = `<div class="text-center font-bold text-sm">${d.name}</div><div class="text-center text-[11px] font-bold mb-2">สรุปยอดขาย (${getSummaryPeriodLabel()})</div><div class="border-t border-b py-2 flex justify-between font-bold"><span>ยอดขายหน้าร้าน</span><span>฿${total.toFixed(2)}</span></div>`;
-      document.getElementById('print-modal').classList.remove('hidden');
-    }
-
-    function toggleOwnerPnl() {
-      if (ownerPnlUnlocked) { ownerPnlUnlocked = false; renderSalesSummary(); }
-      else { document.getElementById('owner-pin-input').value = ''; document.getElementById('owner-pin-error').classList.add('hidden'); document.getElementById('owner-pin-modal').classList.remove('hidden'); }
-    }
-    function closeOwnerPinModal() { document.getElementById('owner-pin-modal').classList.add('hidden'); }
-    function confirmOwnerPin() {
-      const d = getCurrentShopData(); const expected = (d && d.ownerPin) ? String(d.ownerPin) : DEFAULT_OWNER_PIN;
-      if ((document.getElementById('owner-pin-input').value || '').trim() === expected) { ownerPnlUnlocked = true; closeOwnerPinModal(); renderSalesSummary(); }
-      else document.getElementById('owner-pin-error').classList.remove('hidden');
-    }
-
-    function openReceiptModal(order) {
-      const d = getCurrentShopData(); if (!d || !order) return;
-      document.getElementById('print-area').innerHTML = `
-        <div class="text-center font-bold text-sm">${d.name}</div>
-        <div class="text-center text-[11px] mb-1">บิล #${order.orderNo} • ${order.date} ${order.time}</div>
-        ${order.etaMinutes ? `<div class="text-center text-[11px] font-bold text-amber-700 mb-2">⏱️ เวลาประมาณที่จะได้รับสินค้า: ~${order.etaMinutes} นาที</div>` : ''}
-        <div class="border-t border-b py-2 space-y-1">${(order.items || []).map(i => `<div class="flex justify-between"><span>${i.name}</span><span>฿${Number(i.unitPrice).toFixed(2)}</span></div>`).join('')}</div>
-        <div class="pt-2 flex justify-between font-bold text-sm"><span>สุทธิ (${order.payment})</span><span>฿${Number(order.total || 0).toFixed(2)}</span></div>
-      `;
-      document.getElementById('print-modal').classList.remove('hidden');
-    }
-    function closePrintModal() { document.getElementById('print-modal').classList.add('hidden'); }
-    function openShopSettingsModal() {
-      const d = getCurrentShopData(); if (!d) return;
-      document.getElementById('set-qr-note').value = d.qrNote || '';
-      document.getElementById('set-show-logo-receipt').checked = d.showLogoOnReceipt !== false;
-      const img = document.getElementById('set-qr-preview');
-      if (d.qrCode) { img.src = d.qrCode; img.classList.remove('hidden'); } else img.classList.add('hidden');
-      document.getElementById('settings-modal').classList.remove('hidden');
     }
     function closeShopSettingsModal() { document.getElementById('settings-modal').classList.add('hidden'); }
     function saveShopSettings() {
@@ -2617,6 +2644,330 @@
       document.getElementById('confirm-modal').classList.remove('hidden');
     }
     function closeConfirmModal() { document.getElementById('confirm-modal').classList.add('hidden'); pendingConfirmCallback = null; }
+
+    // ====== SALES SUMMARY & RECEIPT ======
+    function normalizeDateStr(val) {
+      if (!val) return '';
+      const s = String(val).trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+      const parsed = new Date(s);
+      if (!isNaN(parsed.getTime())) {
+        const tzOffset = parsed.getTimezoneOffset() * 60000;
+        return new Date(parsed.getTime() - tzOffset).toISOString().slice(0, 10);
+      }
+      return s;
+    }
+
+    function getFilteredSummaryRange() {
+      const mode = (document.getElementById('summary-filter-mode') || {}).value || 'day';
+      const dateVal = (document.getElementById('summary-date-filter') || {}).value || getLocalTodayIso();
+      const monthVal = (document.getElementById('summary-month-filter') || {}).value || getLocalTodayIso().slice(0, 7);
+      const yearVal = (document.getElementById('summary-year-filter') || {}).value || getLocalTodayIso().slice(0, 4);
+      return { mode, dateVal, monthVal, yearVal };
+    }
+
+    function matchesSummaryDate(dateStr, range) {
+      const d = normalizeDateStr(dateStr);
+      if (!d) return false;
+      if (range.mode === 'all') return true;
+      if (range.mode === 'day') return d === range.dateVal;
+      if (range.mode === 'month') return d.slice(0, 7) === range.monthVal;
+      if (range.mode === 'year') return d.slice(0, 4) === String(range.yearVal);
+      return true;
+    }
+
+    function toggleSummaryFilterMode() {
+      const mode = (document.getElementById('summary-filter-mode') || {}).value || 'day';
+      const dayEl = document.getElementById('summary-date-filter');
+      const monthEl = document.getElementById('summary-month-filter');
+      const yearEl = document.getElementById('summary-year-filter');
+      if (dayEl) dayEl.classList.toggle('hidden', mode !== 'day');
+      if (monthEl) monthEl.classList.toggle('hidden', mode !== 'month');
+      if (yearEl) yearEl.classList.toggle('hidden', mode !== 'year');
+      renderSalesSummary();
+    }
+
+    function clearSummaryDateFilter() {
+      const modeEl = document.getElementById('summary-filter-mode');
+      if (modeEl) modeEl.value = 'all';
+      toggleSummaryFilterMode();
+    }
+
+    async function loadOrdersHistoryFromCloud(showMsg = false) {
+      if (!GAS_WEB_APP_URL || !currentShopId || isLoadingHistory) return;
+      isLoadingHistory = true;
+      try {
+        const res = await fetch(`${GAS_WEB_APP_URL}?action=getOrdersHistory&shopId=${encodeURIComponent(currentShopId)}&_t=${Date.now()}`);
+        const json = await res.json();
+        if (json && json.ok && Array.isArray(json.orders)) {
+          cachedHistoryOrders = json.orders.map(o => ({ ...o, date: normalizeDateStr(o.date) }));
+          if (showMsg) showToast(`📜 โหลดประวัติบิลเก่าแล้ว ${cachedHistoryOrders.length} บิล`);
+          renderSalesSummary();
+        } else if (showMsg) {
+          showToast('⚠️ ไม่พบประวัติบิลเก่า', 'warn');
+        }
+      } catch (e) {
+        if (showMsg) showToast('⚠️ โหลดประวัติบิลเก่าไม่สำเร็จ', 'error');
+      } finally {
+        isLoadingHistory = false;
+      }
+    }
+
+    function toggleOwnerPnl() {
+      if (ownerPnlUnlocked) {
+        ownerPnlUnlocked = false;
+        renderSalesSummary();
+        return;
+      }
+      const inp = document.getElementById('owner-pin-input');
+      const err = document.getElementById('owner-pin-error');
+      if (inp) inp.value = '';
+      if (err) err.classList.add('hidden');
+      document.getElementById('owner-pin-modal').classList.remove('hidden');
+    }
+    function closeOwnerPinModal() { document.getElementById('owner-pin-modal').classList.add('hidden'); }
+    function confirmOwnerPin() {
+      const d = getCurrentShopData();
+      const expectedPin = (d && d.ownerPin) ? String(d.ownerPin) : DEFAULT_OWNER_PIN;
+      const val = String((document.getElementById('owner-pin-input') || {}).value || '').trim();
+      if (val === expectedPin) {
+        ownerPnlUnlocked = true;
+        closeOwnerPinModal();
+        renderSalesSummary();
+        showToast('🔓 ปลดล็อกข้อมูลเจ้าของร้านแล้ว');
+      } else {
+        const err = document.getElementById('owner-pin-error');
+        if (err) err.classList.remove('hidden');
+      }
+    }
+
+    function getAllOrdersForSummary(d) {
+      const liveOrders = (d && Array.isArray(d.orders)) ? d.orders : [];
+      const map = new Map();
+      liveOrders.forEach(o => { if (o && o.id) map.set(o.id, o); });
+      (cachedHistoryOrders || []).forEach(o => { if (o && o.id && !map.has(o.id)) map.set(o.id, o); });
+      return Array.from(map.values());
+    }
+
+    function cancelOrder(orderId) {
+      const d = getCurrentShopData(); if (!d) return;
+      const o = (d.orders || []).find(x => x.id === orderId);
+      if (!o || o.status === 'cancelled') return;
+      openConfirmModal(`ยืนยันยกเลิกบิล #${o.orderNo} (฿${Number(o.total || 0).toFixed(2)}) และคืนสต๊อก?`, () => {
+        o.status = 'cancelled';
+        (o.items || []).forEach(it => {
+          (it.stockIds || []).forEach(sid => {
+            const st = (d.stock || []).find(x => x.id === sid);
+            if (st) {
+              st.qty = Number(st.qty || 0) + 1;
+              logStockMovement(d, st, 1, `คืนสต๊อก ยกเลิกบิล #${o.orderNo}`);
+            }
+          });
+        });
+        const sh = d.activeShift && d.activeShift.id === o.shiftId ? d.activeShift : (d.shiftHistory || []).find(x => x.id === o.shiftId);
+        if (sh) {
+          const total = Number(o.total || 0);
+          sh.totalSales = Math.max(0, Number(sh.totalSales || 0) - total);
+          if (o.payment === 'cash') sh.cashSales = Math.max(0, Number(sh.cashSales || 0) - total);
+          else if (o.payment === 'qr') sh.qrSales = Math.max(0, Number(sh.qrSales || 0) - total);
+          else if (o.payment === 'paylater') sh.paylaterSales = Math.max(0, Number(sh.paylaterSales || 0) - total);
+        }
+        saveState();
+        updateKdsBadge();
+        updatePickupBadge();
+        renderSalesSummary();
+        showToast(`🗑️ ยกเลิกบิล #${o.orderNo} และคืนสต๊อกเรียบร้อย`);
+      });
+    }
+
+    function renderSalesSummary() {
+      const d = getCurrentShopData();
+      if (!d) return;
+      const range = getFilteredSummaryRange();
+      const todayIso = getLocalTodayIso();
+      if (cachedHistoryOrders.length === 0 && !isLoadingHistory && (range.mode !== 'day' || range.dateVal < todayIso)) {
+        loadOrdersHistoryFromCloud(false);
+      }
+      const allOrders = getAllOrdersForSummary(d).filter(o => matchesSummaryDate(o.date, range));
+      const activeOrders = allOrders.filter(o => o.status !== 'cancelled');
+      const cancelledOrders = allOrders.filter(o => o.status === 'cancelled');
+
+      const walkinTotal = activeOrders.reduce((s, o) => s + Number(o.total || 0), 0);
+      const cashTotal = activeOrders.filter(o => o.payment === 'cash').reduce((s, o) => s + Number(o.total || 0), 0);
+      const qrTotal = activeOrders.filter(o => o.payment === 'qr').reduce((s, o) => s + Number(o.total || 0), 0);
+      const paylaterTotal = activeOrders.filter(o => o.payment === 'paylater').reduce((s, o) => s + Number(o.total || 0), 0);
+
+      const delivLogs = (d.deliveryLogs || []).filter(l => matchesSummaryDate(l.date, range));
+      const delivGross = delivLogs.reduce((s, l) => s + Number(l.gross || 0), 0);
+      const delivGp = delivLogs.reduce((s, l) => s + Number(l.gpAmt || 0), 0);
+      const delivNet = delivLogs.reduce((s, l) => s + Number(l.net || 0), 0);
+
+      const expenses = (d.expenses || []).filter(ex => matchesSummaryDate(ex.date, range));
+      const expenseTotal = expenses.reduce((s, ex) => s + Number(ex.amount || 0), 0);
+
+      const cardsEl = document.getElementById('summary-cards');
+      if (cardsEl) {
+        cardsEl.classList.remove('hidden');
+        cardsEl.innerHTML = `
+          <div class="surface-card rounded-2xl p-4 border" style="border-color: var(--border-subtle)">
+            <div class="text-xs" style="color: var(--text-muted)">ยอดขายหน้าร้านรวม (${activeOrders.length} บิลสำเร็จ${cancelledOrders.length ? ` / ยกเลิก ${cancelledOrders.length}` : ''})</div>
+            <div class="text-2xl font-bold text-amber-500 mt-0.5">฿${walkinTotal.toFixed(2)}</div>
+            <div class="text-[11px] mt-1 flex flex-wrap gap-2" style="color: var(--text-muted)">
+              <span>เงินสด: <b class="text-emerald-500">฿${cashTotal.toFixed(2)}</b></span>
+              <span>โอน/QR: <b class="text-sky-500">฿${qrTotal.toFixed(2)}</b></span>
+              ${paylaterTotal > 0 ? `<span>ค้างจ่าย: <b class="text-rose-500">฿${paylaterTotal.toFixed(2)}</b></span>` : ''}
+            </div>
+          </div>
+          <div class="surface-card rounded-2xl p-4 border" style="border-color: var(--border-subtle)">
+            <div class="text-xs" style="color: var(--text-muted)">ยอดเดลิเวอรีสุทธิ (${delivLogs.length} รายการ)</div>
+            <div class="text-2xl font-bold text-emerald-500 mt-0.5">฿${delivNet.toFixed(2)}</div>
+            <div class="text-[11px] mt-1" style="color: var(--text-muted)">ยอดรวมก่อนหัก GP: ฿${delivGross.toFixed(2)} (GP: -฿${delivGp.toFixed(2)})</div>
+          </div>
+          <div class="surface-card rounded-2xl p-4 border" style="border-color: var(--border-subtle)">
+            <div class="text-xs" style="color: var(--text-muted)">รวมรายได้ทั้งหมด (หน้าร้าน + เดลิเวอรีสุทธิ)</div>
+            <div class="text-2xl font-bold text-sky-500 mt-0.5">฿${(walkinTotal + delivNet).toFixed(2)}</div>
+            <div class="text-[11px] mt-1" style="color: var(--text-muted)">จำนวนออเดอร์หน้าร้านทั้งหมด: <b>${allOrders.length}</b> ออเดอร์</div>
+          </div>
+        `;
+      }
+
+      const pnlEl = document.getElementById('summary-pnl-cards');
+      const expCol = document.getElementById('summary-expense-col');
+      const leftCol = document.getElementById('summary-left-col');
+      const toggleBtn = document.getElementById('owner-pnl-toggle-btn');
+      if (toggleBtn) toggleBtn.textContent = ownerPnlUnlocked ? '🔓 ซ่อน P&L เจ้าของร้าน' : '🔐 ปลดล็อกเจ้าของร้าน (P&L)';
+      if (pnlEl) {
+        if (ownerPnlUnlocked) {
+          const netProfit = (walkinTotal + delivNet) - expenseTotal;
+          pnlEl.classList.remove('hidden');
+          pnlEl.innerHTML = `
+            <div class="surface-card rounded-2xl p-3 border" style="border-color: var(--border-subtle)"><div class="text-[11px]" style="color: var(--text-muted)">รายรับสุทธิ</div><div class="text-lg font-bold text-emerald-500">฿${(walkinTotal + delivNet).toFixed(2)}</div></div>
+            <div class="surface-card rounded-2xl p-3 border" style="border-color: var(--border-subtle)"><div class="text-[11px]" style="color: var(--text-muted)">ค่าใช้จ่ายรวม</div><div class="text-lg font-bold text-rose-500">-฿${expenseTotal.toFixed(2)}</div></div>
+            <div class="surface-card rounded-2xl p-3 border" style="border-color: var(--border-subtle)"><div class="text-[11px]" style="color: var(--text-muted)">กำไร / ขาดทุนสุทธิ</div><div class="text-lg font-bold ${netProfit >= 0 ? 'text-emerald-500' : 'text-rose-500'}">฿${netProfit.toFixed(2)}</div></div>
+          `;
+        } else {
+          pnlEl.classList.add('hidden');
+          pnlEl.innerHTML = '';
+        }
+      }
+      if (expCol && leftCol) {
+        expCol.classList.toggle('hidden', !ownerPnlUnlocked);
+        leftCol.className = ownerPnlUnlocked ? 'lg:col-span-2 space-y-4' : 'lg:col-span-3 space-y-4';
+      }
+
+      const delivCard = document.getElementById('summary-delivery-cards');
+      if (delivCard) {
+        delivCard.innerHTML = `<span>🛵 เดลิเวอรี: รวม <b>฿${delivGross.toFixed(2)}</b> • หัก GP <b class="text-rose-500">-฿${delivGp.toFixed(2)}</b> • สุทธิ <b class="text-emerald-500">฿${delivNet.toFixed(2)}</b></span><span class="opacity-75">ช่วง: ${range.mode === 'all' ? 'ทั้งหมด' : range.mode === 'month' ? range.monthVal : range.mode === 'year' ? range.yearVal : range.dateVal}</span>`;
+      }
+
+      const ordersBody = document.getElementById('summary-orders-body');
+      if (ordersBody) {
+        ordersBody.innerHTML = allOrders.map(o => {
+          const isCancel = o.status === 'cancelled';
+          return `
+            <tr class="border-b ${isCancel ? 'opacity-50 line-through' : ''}" style="border-color: var(--border-subtle)">
+              <td class="py-2 pr-3 font-bold">#${o.orderNo || '-'}</td>
+              <td class="py-2 pr-3">${o.date || ''} ${o.time || ''}</td>
+              <td class="py-2 pr-3">${o.channel || 'walkin'}</td>
+              <td class="py-2 pr-3">${o.payment || '-'}</td>
+              <td class="py-2 pr-3 font-bold">฿${Number(o.total || 0).toFixed(2)}</td>
+              <td class="py-2 pr-3">${isCancel ? 'ยกเลิก' : 'สำเร็จ'}</td>
+              <td class="py-2 flex gap-1">
+                <button type="button" onclick='openReceiptModal(${JSON.stringify(o).replace(/'/g, "&#39;")})' class="px-2 py-1 rounded-lg nav-btn text-[11px]">🖨️</button>
+                ${!isCancel && !o.isHistory ? `<button type="button" onclick="cancelOrder('${o.id}')" class="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-400 text-[11px] font-bold">ยกเลิก</button>` : ''}
+              </td>
+            </tr>
+          `;
+        }).join('') || `<tr><td colspan="7" class="py-6 text-center opacity-60">ไม่มีรายการขายหน้าร้านในช่วงที่เลือก</td></tr>`;
+      }
+
+      const delivBody = document.getElementById('summary-delivery-body');
+      if (delivBody) {
+        delivBody.innerHTML = delivLogs.map(l => `
+          <tr class="border-b" style="border-color: var(--border-subtle)">
+            <td class="py-2 pr-3 font-bold">${l.platform === 'grab' ? '🟢 Grab' : l.platform === 'shopeefood' ? '🟠 Shopee' : '🟩 LINE MAN'}</td>
+            <td class="py-2 pr-3">${l.date || ''} ${l.time || ''}</td>
+            <td class="py-2 pr-3">${l.shiftStaff || '-'}</td>
+            <td class="py-2 pr-3">฿${Number(l.gross || 0).toFixed(2)}</td>
+            <td class="py-2 pr-3 text-rose-500">-฿${Number(l.gpAmt || 0).toFixed(2)} (${l.gp || 0}%)</td>
+            <td class="py-2 pr-3 font-bold text-emerald-500">฿${Number(l.net || 0).toFixed(2)}</td>
+            <td class="py-2 pr-3">${l.note || '-'}</td>
+            <td class="py-2"><button type="button" onclick="cancelDeliveryLog('${l.id}')" class="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-400 text-[11px] font-bold">ลบ</button></td>
+          </tr>
+        `).join('') || `<tr><td colspan="8" class="py-6 text-center opacity-60">ไม่มีรายการเดลิเวอรีในช่วงที่เลือก</td></tr>`;
+      }
+
+      const expBody = document.getElementById('summary-expenses-body');
+      const expBadge = document.getElementById('summary-expense-period-badge');
+      if (expBadge) expBadge.textContent = `-฿${expenseTotal.toFixed(2)}`;
+      if (expBody && ownerPnlUnlocked) {
+        expBody.innerHTML = expenses.map(ex => `
+          <div class="p-2 rounded-xl border flex justify-between gap-2" style="border-color: var(--border-subtle)">
+            <div class="min-w-0"><div class="font-bold truncate">${ex.title}</div><div class="text-[10px]" style="color: var(--text-muted)">${ex.date || ''} • ${ex.cat || 'อื่นๆ'}</div></div>
+            <div class="font-bold text-rose-500 shrink-0">-฿${Number(ex.amount || 0).toFixed(2)}</div>
+          </div>
+        `).join('') || '<div class="text-center py-4 opacity-60">ไม่มีค่าใช้จ่าย</div>';
+      }
+    }
+
+    function openReceiptModal(order) {
+      const d = getCurrentShopData(); if (!d || !order) return;
+      const itemsHtml = (order.items || []).map(it => `
+        <div class="flex justify-between gap-2">
+          <span>${it.name}${(it.options && it.options.length > 0) ? ` (${it.options.join(', ')})` : ''}</span>
+          <span>฿${Number(it.unitPrice || 0).toFixed(2)}</span>
+        </div>
+      `).join('');
+      document.getElementById('print-area').innerHTML = `
+        ${d.logo && d.showLogoOnReceipt !== false ? `<div class="flex justify-center mb-1"><img src="${d.logo}" class="w-12 h-12 object-cover rounded-lg" alt="logo" /></div>` : ''}
+        <div class="text-center font-bold text-sm">${d.name}</div>
+        <div class="text-center text-[10px] mb-2">บิล #${order.orderNo || '-'} • ${order.date || ''} ${order.time || ''}</div>
+        <div class="border-t border-b py-2 space-y-1 text-xs">${itemsHtml}</div>
+        <div class="space-y-0.5 text-xs pt-2">
+          <div class="flex justify-between"><span>ยอดรวม</span><span>฿${Number(order.subtotal || order.total || 0).toFixed(2)}</span></div>
+          ${Number(order.promoDisc || 0) > 0 ? `<div class="flex justify-between text-emerald-700"><span>ส่วนลด</span><span>-฿${Number(order.promoDisc || 0).toFixed(2)}</span></div>` : ''}
+          <div class="flex justify-between font-bold text-sm"><span>สุทธิ</span><span>฿${Number(order.total || 0).toFixed(2)}</span></div>
+          <div class="flex justify-between text-[10px] pt-1"><span>ชำระด้วย</span><span>${order.payment || '-'}</span></div>
+        </div>
+      `;
+      document.getElementById('print-modal').classList.remove('hidden');
+    }
+    function closePrintModal() { document.getElementById('print-modal').classList.add('hidden'); }
+    function printQrReceiptPreview() {
+      const d = getCurrentShopData(); if (!d) return;
+      const { total } = getCartTotals(d);
+      document.getElementById('print-area').innerHTML = `
+        <div class="text-center font-bold text-sm">${d.name}</div>
+        <div class="text-center text-xs font-bold my-1">ยอดชำระ ฿${total.toFixed(2)}</div>
+        ${d.qrCode ? `<div class="flex justify-center my-2"><img src="${d.qrCode}" class="w-40 h-40 object-contain" alt="QR" /></div>` : ''}
+        <div class="text-center text-[10px]">${d.qrNote || ''}</div>
+      `;
+      document.getElementById('print-modal').classList.remove('hidden');
+    }
+    function printSalesSummary() {
+      const d = getCurrentShopData(); if (!d) return;
+      const range = getFilteredSummaryRange();
+      const orders = getAllOrdersForSummary(d).filter(o => matchesSummaryDate(o.date, range) && o.status !== 'cancelled');
+      const total = orders.reduce((s, o) => s + Number(o.total || 0), 0);
+      document.getElementById('print-area').innerHTML = `
+        <div class="text-center font-bold text-sm">${d.name}</div>
+        <div class="text-center text-[11px] font-bold mb-2">สรุปยอดขาย (${range.mode === 'all' ? 'ทั้งหมด' : range.dateVal})</div>
+        <div class="border-t border-b py-2 space-y-1 text-xs">
+          <div class="flex justify-between"><span>จำนวนบิลสำเร็จ</span><span>${orders.length} บิล</span></div>
+          <div class="flex justify-between font-bold"><span>ยอดขายหน้าร้านรวม</span><span>฿${total.toFixed(2)}</span></div>
+        </div>
+      `;
+      document.getElementById('print-modal').classList.remove('hidden');
+    }
+    function exportSummaryXlsx() {
+      if (typeof XLSX === 'undefined') { showToast('⚠️ ไม่สามารถโหลดไลบรารี XLSX ได้', 'error'); return; }
+      const d = getCurrentShopData(); if (!d) return;
+      const range = getFilteredSummaryRange();
+      const orders = getAllOrdersForSummary(d).filter(o => matchesSummaryDate(o.date, range));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(orders.map(o => ({ 'เลขบิล': o.orderNo, 'วันที่': o.date, 'เวลา': o.time, 'ช่องทาง': o.channel, 'วิธีชำระ': o.payment, 'ยอดสุทธิ': Number(o.total || 0), 'สถานะ': o.status }))), 'Orders');
+      XLSX.writeFile(wb, `sales_summary_${getLocalTodayIso()}.xlsx`);
+    }
 
     window.onload = function () {
       loadState(); applyTheme();
