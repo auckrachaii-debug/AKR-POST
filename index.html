@@ -1278,8 +1278,8 @@
                 if (loc.sentToPickup && !o.sentToPickup) { o.sentToPickup = true; o.sentToPickupAt = loc.sentToPickupAt || o.sentToPickupAt; }
                 if (loc.served && !o.served) { o.served = true; o.servedAt = loc.servedAt || o.servedAt; }
                 if (loc.status === 'cancelled' && o.status !== 'cancelled') { o.status = 'cancelled'; }
-                if (Array.isArray(loc.items) && Array.isArray(o.items)) {
-                  o.items.forEach((it, idx) => { if (loc.items[idx] && loc.items[idx].done) it.done = true; });
+                if (Date.now() - lastLocalOrderMutationAt < 4000 && Array.isArray(loc.items) && Array.isArray(o.items)) {
+                  o.items = loc.items;
                 }
               });
             }
@@ -3697,10 +3697,8 @@
           if (loc.status === 'cancelled' && remote.status !== 'cancelled') {
             remote.status = 'cancelled';
           }
-          if (Array.isArray(loc.items) && Array.isArray(remote.items)) {
-            remote.items.forEach((it, idx) => {
-              if (loc.items[idx] && loc.items[idx].done) it.done = true;
-            });
+          if (Date.now() - lastLocalOrderMutationAt < 4000 && Array.isArray(loc.items) && Array.isArray(remote.items)) {
+            remote.items = loc.items;
           }
           mergedMap.set(remote.id, remote);
         });
