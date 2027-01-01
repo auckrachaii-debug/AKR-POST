@@ -993,11 +993,89 @@
     let isLoadingHistory = false;
     let isPollingKitchenFast = false;
     let lastKitchenOrdersVersion = '';
+    let lastKitchenRenderHash = '';
+    let lastLocalOrderMutationAt = 0;
+    let lastKdsAlertAt = 0;
+    let lastPickupAlertAt = 0;
+
+    function defaultShopData(name = 'ร้านค้า', type = 'cafe') {
+      return {
+        name,
+        type,
+        logo: '',
+        showLogoOnReceipt: true,
+        qrCode: '',
+        qrNote: '',
+        ownerPin: DEFAULT_OWNER_PIN,
+        menus: [],
+        orders: [],
+        stock: [],
+        stockLogs: [],
+        expenses: [],
+        promotions: [],
+        deliveryLogs: [],
+        shiftHistory: [],
+        activeShift: null,
+        staff: ['เจ้าของร้าน'],
+        cart: [],
+        options: { containers: [], sweetness: [], extras: [] }
+      };
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            state = parsed;
+          }
+        }
+      } catch (e) {}
+      if (!state || typeof state !== 'object') {
+        state = {
+          themeMode: 'light',
+          accent: '#f59e0b',
+          users: [],
+          shops: {}
+        };
+      }
+      if (!Array.isArray(state.users)) state.users = [];
+      if (!state.shops || typeof state.shops !== 'object') state.shops = {};
+    }
+
+    function saveState() {
+      if (!state) return;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {}
+      if (typeof pushStateToCloud === 'function') {
+        if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+        cloudSyncTimer = setTimeout(() => pushStateToCloud(), 400);
+      }
+    }
+
+    function resetAllData() {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(SESSION_KEY);
+      } catch (e) {}
+      location.reload();
+    }
 
     function getLocalTodayIso() {
-      const d = new Date();
-      const tzOffset = d.getTimezoneOffset() * 60000;
-      return new Date(d.getTime() - tzOffset).toISOString().slice(0, 10);
+      const now = new Date();
+      const tzOffset = now.getTimezoneOffset() * 60000;
+      return new Date(now.getTime() - tzOffset).toISOString().slice(0, 10);
+    }
+
+    function getKitchenOrdersHash(orders) {
+      if (!Array.isArray(orders)) return '';
+      return orders
+        .filter(o => o && o.status !== 'cancelled')
+        .map(o => `${o.id}:${o.sentToPickup ? 1 : 0}:${o.served ? 1 : 0}:${o.payment || ''}:${(o.items || []).map(i => i.done ? 1 : 0).join('')}`)
+        .sort()
+        .join('|');
     }
 
     function showToast(msg, type = 'ok') {
@@ -1040,6 +1118,7 @@
       kdsSoundEnabled = !kdsSoundEnabled;
       const btn = document.getElementById('kds-sound-toggle-btn');
       if (btn) btn.textContent = kdsSoundEnabled ? '🔔 เสียงเตือน: เปิด' : '🔕 เสียงเตือน: ปิด';
+      if (kdsSoundEnabled) lastKdsAlertAt = 0;
     }
     function playKdsNewOrderAlert() {
       if (!kdsSoundEnabled) return;
@@ -1052,6 +1131,7 @@
       pickupSoundEnabled = !pickupSoundEnabled;
       const btn = document.getElementById('pickup-sound-toggle-btn');
       if (btn) btn.textContent = pickupSoundEnabled ? '🔔 เสียงเตือน: เปิด' : '🔕 เสียงเตือน: ปิด';
+      if (pickupSoundEnabled) lastPickupAlertAt = 0;
     }
     function playPickupNewOrderAlert() {
       if (!pickupSoundEnabled) return;
@@ -1061,42 +1141,36 @@
       ]);
     }
 
-    function defaultShopData(name = 'ร้านค้าใหม่', type = 'cafe') {
-      return {
-        name, type, logo: '', showLogoOnReceipt: true, qrCode: '', qrNote: '',
-        ownerPin: DEFAULT_OWNER_PIN, channel: 'walkin', gp: 0,
-        staff: ['เจ้าของร้าน'], activeShift: null, shiftHistory: [], menus: [],
-        options: {
-          containers: [
-            { id: 'c1', name: 'ใส่แก้วปกติ', price: 0, stockIds: [] },
-            { id: 'c2', name: 'นำแก้วมาเอง', price: -5, stockIds: [] }
-          ],
-          sweetness: [
-            { id: 'sw1', name: 'หวานปกติ', price: 0 },
-            { id: 'sw2', name: 'หวานน้อย', price: 0 },
-            { id: 'sw3', name: 'ไม่หวาน', price: 0 }
-          ],
-          extras: []
-        },
-        stock: [], stockLogs: [], expenses: [], promotions: [], cart: [], orders: [], deliveryLogs: []
-      };
-    }
+    // เตือนซ้ำทุก 10 วินาที หากเปิดหน้าครัว/จัดส่งอยู่และยังมีออเดอร์ค้าง
+    function checkAndRepeatOrderAlerts(d) {
+      if (!d) return;
+      const now = Date.now();
+      const orders = Array.isArray(d.orders) ? d.orders : [];
+      const curKdsPending = orders.filter(o => o.status !== 'cancelled' && !o.sentToPickup && !o.served);
+      const curPickupReady = orders.filter(o => o.status !== 'cancelled' && o.sentToPickup && !o.served);
 
-    function defaultState() {
-      return {
-        themeMode: 'light',
-        accent: '#f59e0b',
-        users: [{ username: 'admin', pass: '1234', role: 'admin', shopId: 'shop1', approved: true }],
-        shops: { shop1: defaultShopData('AKIRA ADMIN SHOP', 'cafe') }
-      };
-    }
+      if (currentView === 'kitchen') {
+        if (curKdsPending.length > 0 && kdsSoundEnabled) {
+          const hasNew = curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id));
+          if (hasNew || now - lastKdsAlertAt >= 10000) {
+            playKdsNewOrderAlert();
+            lastKdsAlertAt = now;
+            if (hasNew) showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
+          }
+        }
+        lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
+      }
 
-    function loadState() { state = defaultState(); }
-
-    function saveState() {
-      if (!isSyncingFromCloud && GAS_WEB_APP_URL) {
-        if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
-        cloudSyncTimer = setTimeout(() => { pushStateToCloud(); }, 300);
+      if (currentView === 'pickup') {
+        if (curPickupReady.length > 0 && pickupSoundEnabled) {
+          const hasNew = curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id));
+          if (hasNew || now - lastPickupAlertAt >= 10000) {
+            playPickupNewOrderAlert();
+            lastPickupAlertAt = now;
+            if (hasNew) showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
+          }
+        }
+        lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
       }
     }
 
@@ -1217,30 +1291,7 @@
           applyTheme();
           if (currentShopId && state.shops[currentShopId]) {
             const shopData = state.shops[currentShopId];
-            const curKdsPending = (shopData.orders || []).filter(o => o.status !== 'cancelled' && !o.sentToPickup && !o.served);
-            const curPickupReady = (shopData.orders || []).filter(o => o.status !== 'cancelled' && o.sentToPickup && !o.served);
-            if (!kdsAlertInitialized) {
-              lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
-              kdsAlertInitialized = true;
-            } else {
-              const hasNewKds = curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id));
-              if (hasNewKds && currentView === 'kitchen') {
-                playKdsNewOrderAlert();
-                showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
-              }
-              lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
-            }
-            if (!pickupAlertInitialized) {
-              lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
-              pickupAlertInitialized = true;
-            } else {
-              const hasNewPickup = curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id));
-              if (hasNewPickup && currentView === 'pickup') {
-                playPickupNewOrderAlert();
-                showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
-              }
-              lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
-            }
+            checkAndRepeatOrderAlerts(shopData);
 
             refreshHeader();
             updateKdsBadge();
@@ -1248,8 +1299,8 @@
             const posPopupEl = document.getElementById('view-pos');
             const isPosPopupOpen = posPopupEl && !posPopupEl.classList.contains('hidden');
             if ((currentView === 'pos' || isPosPopupOpen)) renderPos();
-            else if (currentView === 'kitchen') renderKitchen();
-            else if (currentView === 'pickup') renderPickup();
+            else if (currentView === 'kitchen' && !isBackground) renderKitchen();
+            else if (currentView === 'pickup' && !isBackground) renderPickup();
             else if (currentView === 'summary') renderSalesSummary();
             else if (currentView === 'shifts') renderShifts();
             else if (currentView === 'delivery') renderDelivery();
@@ -1996,6 +2047,8 @@
       const o = (d.orders || []).find(x => x.id === orderId);
       if (o && o.items && o.items[itemIdx]) {
         o.items[itemIdx].done = !o.items[itemIdx].done;
+        lastLocalOrderMutationAt = Date.now();
+        lastKitchenRenderHash = getKitchenOrdersHash(d.orders);
         renderKitchen();
         lastCloudPushAt = Date.now();
         callGasPost({ action: 'updateOrderStatus', shopId: currentShopId, orderId: o.id, patch: { items: o.items } });
@@ -2006,6 +2059,8 @@
       const o = (d.orders || []).find(x => x.id === orderId); if (!o) return;
       o.sentToPickup = true; o.sentToPickupAt = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
       (o.items || []).forEach(i => { i.done = true; });
+      lastLocalOrderMutationAt = Date.now();
+      lastKitchenRenderHash = getKitchenOrdersHash(d.orders);
       updateKdsBadge(); updatePickupBadge(); renderKitchen();
       showToast(`🚚 ส่งออเดอร์ #${o.orderNo} ไปหน้าจัดส่งแล้ว`);
       lastCloudPushAt = Date.now();
@@ -2021,6 +2076,8 @@
       const o = (d.orders || []).find(x => x.id === orderId); if (!o) return;
       if (o.payment === 'paylater') { showToast('⚠️ ออเดอร์นี้ยังไม่ชำระเงิน กรุณาเก็บเงินก่อนส่งมอบ', 'warn'); return; }
       o.served = true; o.servedAt = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+      lastLocalOrderMutationAt = Date.now();
+      lastKitchenRenderHash = getKitchenOrdersHash(d.orders);
       updatePickupBadge(); renderPickup();
       showToast(`✅ ส่งมอบออเดอร์ #${o.orderNo} เรียบร้อย`);
       lastCloudPushAt = Date.now();
@@ -2040,20 +2097,27 @@
         o.payment = method;
         o.cashReceived = received != null ? received : '';
         o.cashChange = change != null ? change : '';
-        const sh = d.activeShift && d.activeShift.id === o.shiftId ? d.activeShift : (d.shiftHistory || []).find(x => x.id === o.shiftId);
-        if (sh) {
-          sh.paylaterSales = Math.max(0, Number(sh.paylaterSales || 0) - due);
-          if (method === 'cash') sh.cashSales = Number(sh.cashSales || 0) + due;
-          else if (method === 'qr') sh.qrSales = Number(sh.qrSales || 0) + due;
+        const oldShift = d.activeShift && d.activeShift.id === o.shiftId ? d.activeShift : (d.shiftHistory || []).find(x => x.id === o.shiftId);
+        if (oldShift) {
+          oldShift.paylaterSales = Math.max(0, Number(oldShift.paylaterSales || 0) - due);
+        }
+        const payShift = d.activeShift || oldShift;
+        if (payShift) {
+          o.paidShiftId = payShift.id;
+          if (method === 'cash') payShift.cashSales = Number(payShift.cashSales || 0) + due;
+          else if (method === 'qr') payShift.qrSales = Number(payShift.qrSales || 0) + due;
+          if (oldShift && payShift.id !== oldShift.id) {
+            payShift.totalSales = Number(payShift.totalSales || 0) + due;
+          }
         }
         renderPickup(); openReceiptModal(o);
-        showToast(`✅ ชำระเงินบิล #${o.orderNo} แล้ว สามารถส่งมอบสินค้าได้`);
+        showToast(`✅ ชำระเงินบิล #${o.orderNo} แล้ว (เข้ากะ ${payShift ? payShift.staffName : 'ปัจจุบัน'})`);
         lastCloudPushAt = Date.now();
         callGasPost({
           action: 'updateOrderStatus',
           shopId: currentShopId,
           orderId: o.id,
-          patch: { payment: method, cashReceived: o.cashReceived, cashChange: o.cashChange }
+          patch: { payment: method, cashReceived: o.cashReceived, cashChange: o.cashChange, paidShiftId: o.paidShiftId || '' }
         });
       };
       if (method === 'cash') {
@@ -2273,12 +2337,11 @@
         if (payment === 'cash') d.activeShift.cashSales = Number(d.activeShift.cashSales || 0) + total;
         else if (payment === 'qr') d.activeShift.qrSales = Number(d.activeShift.qrSales || 0) + total;
         else if (payment === 'paylater') d.activeShift.paylaterSales = Number(d.activeShift.paylaterSales || 0) + total;
-        if (!d.activeShift.itemsSold) d.activeShift.itemsSold = {};
-        order.items.forEach(i => { d.activeShift.itemsSold[i.name] = Number(d.activeShift.itemsSold[i.name] || 0) + 1; });
       }
+      let deliveryLogToSend = null;
       if (isOnline && onlineNetAmt > 0) {
         if (!Array.isArray(d.deliveryLogs)) d.deliveryLogs = [];
-        d.deliveryLogs.unshift({
+        deliveryLogToSend = {
           id: 'dl_' + Date.now(),
           platform: posChannel,
           date: order.date,
@@ -2292,8 +2355,10 @@
           deducted: [],
           shiftId: d.activeShift ? d.activeShift.id : '',
           shiftStaff: d.activeShift ? d.activeShift.staffName : ''
-        });
+        };
+        d.deliveryLogs.unshift(deliveryLogToSend);
         if (d.activeShift) {
+          d.activeShift.deliveryGross = Number(d.activeShift.deliveryGross || 0) + onlineNetAmt;
           d.activeShift.deliveryNet = Number(d.activeShift.deliveryNet || 0) + onlineNetAmt;
         }
       }
@@ -2312,7 +2377,7 @@
       showToast(isOnline ? `🛵 ส่งออเดอร์ออนไลน์ #${orderNo} เข้าครัวแล้ว` : `✅ บันทึกบิล #${orderNo} เรียบร้อย`);
 
       lastCloudPushAt = Date.now();
-      callGasPost({ action: 'addOrder', shopId: currentShopId, order }).then(res => {
+      callGasPost({ action: 'addOrder', shopId: currentShopId, order, deliveryLog: deliveryLogToSend }).then(res => {
         if (!res || !res.ok) saveState();
       }).catch(() => saveState());
     }
@@ -3587,54 +3652,55 @@
       if (!GAS_WEB_APP_URL || !currentShopId || isPollingKitchenFast || isPushingToCloud || isUploadingOrMutating) return;
       if (currentView !== 'kitchen' && currentView !== 'pickup') return;
       if (Date.now() - lastCloudPushAt < 3000) return;
+      if (Date.now() - lastLocalOrderMutationAt < 3000) return;
       isPollingKitchenFast = true;
       try {
-        const sinceParam = lastKitchenOrdersVersion ? `&since=${encodeURIComponent(lastKitchenOrdersVersion)}` : '';
-        const res = await fetch(`${GAS_WEB_APP_URL}?action=getKitchenOrders&shopId=${encodeURIComponent(currentShopId)}${sinceParam}&_t=${Date.now()}`);
+        const res = await fetch(`${GAS_WEB_APP_URL}?action=getKitchenOrders&shopId=${encodeURIComponent(currentShopId)}&_t=${Date.now()}`);
         const json = await res.json();
         if (!json || !json.ok) return;
-        if (json.version) lastKitchenOrdersVersion = String(json.version);
-        if (json.unchanged) return;
         if (!Array.isArray(json.orders)) return;
         const d = getCurrentShopData();
         if (!d) return;
 
-        const localMap = new Map();
-        (d.orders || []).forEach(o => { if (o && o.id) localMap.set(o.id, o); });
-        json.orders.forEach(o => {
-          const loc = localMap.get(o.id);
-          if (!loc) return;
-          if (loc.sentToPickup && !o.sentToPickup) { o.sentToPickup = true; o.sentToPickupAt = loc.sentToPickupAt || o.sentToPickupAt; }
-          if (loc.served && !o.served) { o.served = true; o.servedAt = loc.servedAt || o.servedAt; }
-          if (loc.status === 'cancelled' && o.status !== 'cancelled') { o.status = 'cancelled'; }
-          if (Array.isArray(loc.items) && Array.isArray(o.items)) {
-            o.items.forEach((it, idx) => { if (loc.items[idx] && loc.items[idx].done) it.done = true; });
-          }
+        // ผสานข้อมูล (Merge) เพื่อกันออเดอร์ใหม่ที่เพิ่งสั่งหรือสถานะที่เพิ่งกดเด้งหาย
+        const mergedMap = new Map();
+        (d.orders || []).forEach(o => {
+          if (o && o.id) mergedMap.set(o.id, o);
         });
-        d.orders = json.orders;
 
-        const curKdsPending = d.orders.filter(o => o.status !== 'cancelled' && !o.sentToPickup && !o.served);
-        const curPickupReady = d.orders.filter(o => o.status !== 'cancelled' && o.sentToPickup && !o.served);
-        if (!kdsAlertInitialized) {
-          lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
-          kdsAlertInitialized = true;
-        } else {
-          if (curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id)) && currentView === 'kitchen') {
-            playKdsNewOrderAlert();
-            showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
+        json.orders.forEach(remote => {
+          if (!remote || !remote.id) return;
+          const loc = mergedMap.get(remote.id);
+          if (!loc) {
+            mergedMap.set(remote.id, remote);
+            return;
           }
-          lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
-        }
-        if (!pickupAlertInitialized) {
-          lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
-          pickupAlertInitialized = true;
-        } else {
-          if (curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id)) && currentView === 'pickup') {
-            playPickupNewOrderAlert();
-            showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
+          // คงสถานะที่ก้าวหน้ากว่าไว้เสมอ (ไม่ให้เด้งถอยหลัง)
+          if (loc.sentToPickup && !remote.sentToPickup) {
+            remote.sentToPickup = true;
+            remote.sentToPickupAt = loc.sentToPickupAt || remote.sentToPickupAt;
           }
-          lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
-        }
+          if (loc.served && !remote.served) {
+            remote.served = true;
+            remote.servedAt = loc.servedAt || remote.servedAt;
+          }
+          if (loc.status === 'cancelled' && remote.status !== 'cancelled') {
+            remote.status = 'cancelled';
+          }
+          if (Array.isArray(loc.items) && Array.isArray(remote.items)) {
+            remote.items.forEach((it, idx) => {
+              if (loc.items[idx] && loc.items[idx].done) it.done = true;
+            });
+          }
+          mergedMap.set(remote.id, remote);
+        });
+
+        d.orders = Array.from(mergedMap.values());
+        const newHash = getKitchenOrdersHash(d.orders);
+        if (newHash === lastKitchenRenderHash) return;
+        lastKitchenRenderHash = newHash;
+
+        checkAndRepeatOrderAlerts(d);
 
         updateKdsBadge();
         updatePickupBadge();
@@ -3670,6 +3736,10 @@
       });
       setInterval(() => pullStateFromCloud(true), 10000);
       setInterval(() => pollKitchenOrdersFast(), 3500);
+      setInterval(() => {
+        const d = getCurrentShopData();
+        if (d) checkAndRepeatOrderAlerts(d);
+      }, 5000);
     };
   </script>
 </body>
