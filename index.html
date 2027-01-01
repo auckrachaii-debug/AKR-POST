@@ -1263,11 +1263,14 @@
             state.shops[currentShopId].cart = (lastCartClearAt > pullStartedAt)
               ? []
               : freshLocalCart;
-            if (Array.isArray(state.shops[currentShopId].orders)) {
+            // ป้องกันการเขียนทับรายการออเดอร์ในจอครัวและจอจัดส่งด้วยข้อมูลเก่าจาก ShopState_JSON
+            if (isBackground && (currentView === 'kitchen' || currentView === 'pickup') && localOrdersMap.size > 0) {
+              state.shops[currentShopId].orders = Array.from(localOrdersMap.values());
+            } else if (Array.isArray(state.shops[currentShopId].orders)) {
               state.shops[currentShopId].orders.forEach(o => {
                 const loc = localOrdersMap.get(o.id);
                 if (!loc) return;
-                if (Date.now() - lastLocalOrderMutationAt < 2500) {
+                if (Date.now() - lastLocalOrderMutationAt < 5000) {
                   if (loc.sentToPickup && !o.sentToPickup) { o.sentToPickup = true; o.sentToPickupAt = loc.sentToPickupAt || o.sentToPickupAt; }
                   if (loc.served && !o.served) { o.served = true; o.servedAt = loc.servedAt || o.servedAt; }
                   if (loc.status === 'cancelled' && o.status !== 'cancelled') { o.status = 'cancelled'; }
@@ -3651,8 +3654,8 @@
     async function pollKitchenOrdersFast() {
       if (!GAS_WEB_APP_URL || !currentShopId || isPollingKitchenFast || isPushingToCloud || isUploadingOrMutating) return;
       if (currentView !== 'kitchen' && currentView !== 'pickup' && currentView !== 'pos' && currentView !== 'summary') return;
-      if (Date.now() - lastCloudPushAt < 1500) return;
-      if (Date.now() - lastLocalOrderMutationAt < 1500) return;
+      if (Date.now() - lastCloudPushAt < 2500) return;
+      if (Date.now() - lastLocalOrderMutationAt < 2500) return;
       isPollingKitchenFast = true;
       try {
         const res = await fetch(`${GAS_WEB_APP_URL}?action=getKitchenOrders&shopId=${encodeURIComponent(currentShopId)}&_t=${Date.now()}`);
@@ -3662,13 +3665,15 @@
         const d = getCurrentShopData();
         if (!d) return;
 
-        // ใช้ข้อมูลจากเซิร์ฟเวอร์เป็นหลัก เพื่อให้ทุกหน้าจอตรงกันเสมอ
+        // ใช้ข้อมูลจากเซิร์ฟเวอร์เป็นหลัก แต่คงสถานะ/ออเดอร์ที่เพิ่งแก้ในเครื่องไม่เกิน 8 วินาทีไว้กันกระพริบหาย
         const localOrdersMap = new Map();
         (d.orders || []).forEach(o => { if (o && o.id) localOrdersMap.set(o.id, o); });
+        const remoteIds = new Set(json.orders.map(r => r && r.id).filter(Boolean));
+        const nowTs = Date.now();
 
-        d.orders = json.orders.map(remote => {
+        const merged = json.orders.map(remote => {
           const loc = localOrdersMap.get(remote.id);
-          if (loc && Date.now() - lastLocalOrderMutationAt < 2500) {
+          if (loc && nowTs - lastLocalOrderMutationAt < 8000) {
             if (loc.sentToPickup && !remote.sentToPickup) {
               remote.sentToPickup = true;
               remote.sentToPickupAt = loc.sentToPickupAt || remote.sentToPickupAt;
@@ -3683,6 +3688,15 @@
           }
           return remote;
         });
+
+        // หากมีออเดอร์ใหม่ที่เพิ่งกดสั่งจากเครื่องนี้ไม่เกิน 10 วินาทีและยังไม่ขึ้นใน Orders_Today ให้คงไว้ชั่วคราว
+        localOrdersMap.forEach((loc, id) => {
+          if (!remoteIds.has(id) && nowTs - Number(String(id).replace('ord_', '') || 0) < 10000) {
+            merged.unshift(loc);
+          }
+        });
+
+        d.orders = merged;
 
         const newHash = getKitchenOrdersHash(d.orders);
         if (newHash === lastKitchenRenderHash) return;
