@@ -1004,7 +1004,7 @@
       const el = document.getElementById('toast-box');
       if (!el) return;
       el.textContent = msg;
-      el.className = 'fixed top-5 right-5 z-[90] px-6 py-4 rounded-2xl shadow-2xl text-base sm:text-lg font-bold text-white border-2 border-white/30 max-w-sm transition-all ' +
+      el.className = 'fixed top-5 right-5 z-[90] px-6 py-4 rounded-2xl shadow-2xl text-base sm:text-lg font-bold text-white bg-emerald-600 border-2 border-white/30 max-w-sm transition-all ' +
         (type === 'error' ? 'bg-rose-600' : type === 'warn' ? 'bg-amber-600' : 'bg-emerald-600');
       el.classList.remove('hidden');
       if (toastTimer) clearTimeout(toastTimer);
@@ -1185,7 +1185,6 @@
         const res = await fetch(`${GAS_WEB_APP_URL}?action=getFullState&_t=${Date.now()}`);
         const json = await res.json();
         if (json && json.ok && json.state) {
-          // อ่านตะกร้าสดๆ จากเครื่อง ณ วินาทีนี้ เพื่อให้ของที่เพิ่งกดเพิ่ม/ลบไม่หาย
           const freshLocalCart = (currentShopId && state && state.shops && state.shops[currentShopId] && Array.isArray(state.shops[currentShopId].cart))
             ? [...state.shops[currentShopId].cart]
             : [];
@@ -1196,15 +1195,12 @@
           if (!state.users) state.users = [];
           if (!state.shops) state.shops = {};
           if (currentShopId && state.shops[currentShopId]) {
-            // ถ้ามีการล้างตะกร้าหรือกดส่งออเดอร์ระหว่างที่กำลังดึงข้อมูล ห้ามเอาตะกร้าเก่ามาทับเด็ดขาด
             state.shops[currentShopId].cart = (lastCartClearAt > pullStartedAt)
               ? []
               : freshLocalCart;
-            // ถ้ากำลังเปิดหน้าจอครัวหรือจัดส่ง ให้ใช้ข้อมูลคิวจาก pollKitchenOrdersFast เป็นหลัก ไม่ให้ตีกัน
             if (isBackground && (currentView === 'kitchen' || currentView === 'pickup') && prevOrders !== null) {
               state.shops[currentShopId].orders = prevOrders;
             }
-            // กันสถานะออเดอร์ในครัว/จัดส่งเด้งกลับจากข้อมูลคลาวด์ที่ตามหลัง
             if (Array.isArray(state.shops[currentShopId].orders)) {
               state.shops[currentShopId].orders.forEach(o => {
                 const loc = localOrdersMap.get(o.id);
@@ -1221,7 +1217,6 @@
           applyTheme();
           if (currentShopId && state.shops[currentShopId]) {
             const shopData = state.shops[currentShopId];
-            // ตรวจจับออเดอร์ใหม่เพื่อเล่นเสียงแจ้งเตือนอัตโนมัติ (หน้าครัว & หน้าจัดส่ง)
             const curKdsPending = (shopData.orders || []).filter(o => o.status !== 'cancelled' && !o.sentToPickup && !o.served);
             const curPickupReady = (shopData.orders || []).filter(o => o.status !== 'cancelled' && o.sentToPickup && !o.served);
             if (!kdsAlertInitialized) {
@@ -2281,7 +2276,6 @@
         if (!d.activeShift.itemsSold) d.activeShift.itemsSold = {};
         order.items.forEach(i => { d.activeShift.itemsSold[i.name] = Number(d.activeShift.itemsSold[i.name] || 0) + 1; });
       }
-      // ถ้ากรอกยอดสุทธิหลังหัก GP มาพร้อมออเดอร์ออนไลน์ ให้บันทึกแยกตามแพลตฟอร์มทันที
       if (isOnline && onlineNetAmt > 0) {
         if (!Array.isArray(d.deliveryLogs)) d.deliveryLogs = [];
         d.deliveryLogs.unshift({
@@ -2304,7 +2298,6 @@
         }
       }
 
-      // เคลียร์ตะกร้าและรีเซ็ตช่องกรอกหลังบันทึกออเดอร์
       d.cart = [];
       lastCartClearAt = Date.now();
       const noteEl = document.getElementById('order-table-note');
@@ -2651,7 +2644,6 @@
         openOptionModal(id, 'delivery');
         return;
       }
-      // กด - ให้ลบรายการล่าสุดของเมนูนั้นออก
       for (let i = delivSelectedItems.length - 1; i >= 0; i--) {
         if (delivSelectedItems[i].menuId === id) {
           delivSelectedItems.splice(i, 1);
@@ -2754,7 +2746,6 @@
 
       openConfirmModal(`ยืนยันบันทึกยอด ${label}?\nยอดขายรวม: ฿${gross.toFixed(2)}\nสุทธิหลัง GP: ฿${net.toFixed(2)}`, () => {
         const deducted = [];
-        // ตัดสต๊อกตามเมนู + ออฟชั่นที่เลือกขาย
         menuSold.forEach(ms => {
           const optText = (ms.options && ms.options.length > 0) ? ` (${ms.options.join(', ')})` : '';
           (ms.stockIds || []).forEach(sid => {
@@ -2766,7 +2757,6 @@
             }
           });
         });
-        // ตัดสต๊อกเพิ่มเติมที่กรอกเอง
         (d.stock || []).forEach(s => {
           const inp = document.getElementById('deliv-st-' + s.id);
           const amt = Math.max(0, Number(inp ? inp.value : 0) || 0);
@@ -2799,6 +2789,27 @@
     }
 
     // SHIFTS
+    function getShiftDeliveryTotals(d, shift) {
+      if (!d || !shift) return { gross: 0, gp: 0, net: 0 };
+      const logs = (d.deliveryLogs || []).filter(l => {
+        if (!l) return false;
+        if (shift.id && l.shiftId) return l.shiftId === shift.id;
+        return l.date === shift.date && (!shift.staffName || !l.shiftStaff || l.shiftStaff === shift.staffName);
+      });
+      if (logs.length === 0) {
+        return {
+          gross: Number(shift.deliveryGross || 0),
+          gp: Number(shift.deliveryGp || 0),
+          net: Number(shift.deliveryNet || 0)
+        };
+      }
+      return logs.reduce((acc, l) => {
+        acc.gross += Number(l.gross || 0);
+        acc.gp += Number(l.gpAmt || 0);
+        acc.net += Number(l.net || 0);
+        return acc;
+      }, { gross: 0, gp: 0, net: 0 });
+    }
     function addStaff() {
       const d = getCurrentShopData(); if (!d) return;
       const inp = document.getElementById('new-staff-name'); const name = (inp ? inp.value : '').trim(); if (!name) return;
@@ -2825,10 +2836,20 @@
     function closeShift() {
       const d = getCurrentShopData(); if (!d || !d.activeShift) return;
       const s = d.activeShift;
+      const delivTotals = getShiftDeliveryTotals(d, s);
       const actualCash = Number((document.getElementById('shift-actual-cash') || {}).value || (s.openingCash + (s.cashSales || 0))) || 0;
       const expectedCash = (s.openingCash || 0) + (s.cashSales || 0);
-      openConfirmModal(`ยืนยันปิดกะของ ${s.staffName}?\nยอดขายรวม ฿${Number(s.totalSales || 0).toFixed(2)}\nเงินนับได้จริง ฿${actualCash.toFixed(2)}`, () => {
-        const closed = { ...s, closedAt: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }), expectedCash, actualCash, diff: actualCash - expectedCash };
+      openConfirmModal(`ยืนยันปิดกะของ ${s.staffName}?\nยอดขายหน้าร้าน ฿${Number(s.totalSales || 0).toFixed(2)}\nยอดออนไลน์สุทธิ ฿${delivTotals.net.toFixed(2)}\nเงินนับได้จริง ฿${actualCash.toFixed(2)}`, () => {
+        const closed = {
+          ...s,
+          deliveryGross: delivTotals.gross,
+          deliveryGp: delivTotals.gp,
+          deliveryNet: delivTotals.net,
+          closedAt: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }),
+          expectedCash,
+          actualCash,
+          diff: actualCash - expectedCash
+        };
         if (!d.shiftHistory) d.shiftHistory = []; d.shiftHistory.unshift(closed); d.activeShift = null;
         lastCloudPushAt = Date.now();
         refreshHeader(); renderShifts(); printShiftSummary(closed.id);
@@ -2837,17 +2858,6 @@
           if (res && res.ok) showToast(`🔴 ปิดกะงานของ ${closed.staffName} เรียบร้อย`);
           else saveState();
         }).catch(() => saveState());
-      });
-    }
-    function closeShift() {
-      const d = getCurrentShopData(); if (!d || !d.activeShift) return;
-      const s = d.activeShift;
-      const actualCash = Number((document.getElementById('shift-actual-cash') || {}).value || (s.openingCash + (s.cashSales || 0))) || 0;
-      const expectedCash = (s.openingCash || 0) + (s.cashSales || 0);
-      openConfirmModal(`ยืนยันปิดกะของ ${s.staffName}?\nยอดขายรวม ฿${Number(s.totalSales || 0).toFixed(2)}\nเงินนับได้จริง ฿${actualCash.toFixed(2)}`, () => {
-        const closed = { ...s, closedAt: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }), expectedCash, actualCash, diff: actualCash - expectedCash };
-        if (!d.shiftHistory) d.shiftHistory = []; d.shiftHistory.unshift(closed); d.activeShift = null;
-        saveState(); refreshHeader(); renderShifts(); printShiftSummary(closed.id);
       });
     }
     function renderShifts() {
@@ -2861,13 +2871,17 @@
         if (!d.activeShift) {
           panel.innerHTML = `<div class="space-y-2.5 text-xs"><div class="space-y-1"><label class="font-bold">พนักงานเปิดกะ</label><select id="shift-open-staff" class="field-input w-full rounded-xl px-3 py-2">${(d.staff || ['เจ้าของร้าน']).map(n => `<option value="${n}">${n}</option>`).join('')}</select></div><div class="space-y-1"><label class="font-bold">เงินสดเริ่มต้นในลิ้นชัก (฿)</label><input id="shift-open-cash" type="number" min="0" value="0" class="field-input w-full rounded-xl px-3 py-2 font-bold" /></div><button type="button" onclick="openShift()" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-sm">🟢 เปิดกะงานใหม่</button></div>`;
         } else {
-          const s = d.activeShift; const expected = Number(s.openingCash || 0) + Number(s.cashSales || 0);
-          panel.innerHTML = `<div class="space-y-3 text-xs"><div class="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/40 font-bold text-emerald-500">🟢 กำลังเปิดกะ: ${s.staffName} (เริ่ม ${s.openedAt || '-'})</div><div class="grid grid-cols-2 gap-2"><div class="p-2.5 rounded-xl border" style="border-color: var(--border-subtle)"><div style="color: var(--text-muted)">เงินสดเริ่มต้น</div><div class="font-bold text-sm">฿${Number(s.openingCash || 0).toFixed(2)}</div></div><div class="p-2.5 rounded-xl border" style="border-color: var(--border-subtle)"><div style="color: var(--text-muted)">ยอดขายรวมกะนี้</div><div class="font-bold text-sm text-amber-500">฿${Number(s.totalSales || 0).toFixed(2)}</div></div><div class="p-2.5 rounded-xl border" style="border-color: var(--border-subtle)"><div style="color: var(--text-muted)">ยอดเงินสด</div><div class="font-bold text-sm text-emerald-500">฿${Number(s.cashSales || 0).toFixed(2)}</div></div><div class="p-2.5 rounded-xl border" style="border-color: var(--border-subtle)"><div style="color: var(--text-muted)">ยอดโอน / QR</div><div class="font-bold text-sm text-sky-500">฿${Number(s.qrSales || 0).toFixed(2)}</div></div></div><div class="space-y-1"><label class="font-bold">เงินสดที่นับได้จริงตอนปิดกะ (ควรมี ฿${expected.toFixed(2)})</label><input id="shift-actual-cash" type="number" min="0" value="${expected.toFixed(2)}" class="field-input w-full rounded-xl px-3 py-2 font-bold" /></div><div class="flex gap-2"><button type="button" onclick="printShiftSummary('active')" class="flex-1 py-2 rounded-xl nav-btn font-bold">🖨️ พิมพ์สรุป</button><button type="button" onclick="closeShift()" class="flex-1 py-2 rounded-xl bg-rose-600 text-white font-bold">🔴 ปิดกะงาน</button></div></div>`;
+          const s = d.activeShift;
+          const expected = Number(s.openingCash || 0) + Number(s.cashSales || 0);
+          const delivTotals = getShiftDeliveryTotals(d, s);
+          panel.innerHTML = `<div class="space-y-3 text-xs"><div class="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/40 font-bold text-emerald-500">🟢 กำลังเปิดกะ: ${s.staffName} (เริ่ม ${s.openedAt || '-'})</div><div class="grid grid-cols-2 gap-2"><div class="p-2.5 rounded-xl border" style="border-color: var(--border-subtle)"><div style="color: var(--text-muted)">เงินสดเริ่มต้น</div><div class="font-bold text-sm">฿${Number(s.openingCash || 0).toFixed(2)}</div></div><div class="p-2.5 rounded-xl border" style="border-color: var(--border-subtle)"><div style="color: var(--text-muted)">ยอดขายหน้าร้าน</div><div class="font-bold text-sm text-amber-500">฿${Number(s.totalSales || 0).toFixed(2)}</div></div><div class="p-2.5 rounded-xl border" style="border-color: var(--border-subtle)"><div style="color: var(--text-muted)">ยอดเงินสด</div><div class="font-bold text-sm text-emerald-500">฿${Number(s.cashSales || 0).toFixed(2)}</div></div><div class="p-2.5 rounded-xl border" style="border-color: var(--border-subtle)"><div style="color: var(--text-muted)">ยอดโอน / QR</div><div class="font-bold text-sm text-sky-500">฿${Number(s.qrSales || 0).toFixed(2)}</div></div><div class="p-2.5 rounded-xl border col-span-2 flex items-center justify-between" style="border-color: var(--border-subtle)"><span style="color: var(--text-muted)">ยอดออนไลน์สุทธิ (รวมที่กรอกผ่านครัว)</span><span class="font-bold text-sm text-emerald-600">฿${delivTotals.net.toFixed(2)}</span></div></div><div class="space-y-1"><label class="font-bold">เงินสดที่นับได้จริงตอนปิดกะ (ควรมี ฿${expected.toFixed(2)})</label><input id="shift-actual-cash" type="number" min="0" value="${expected.toFixed(2)}" class="field-input w-full rounded-xl px-3 py-2 font-bold" /></div><div class="flex gap-2"><button type="button" onclick="printShiftSummary('active')" class="flex-1 py-2 rounded-xl nav-btn font-bold">🖨️ พิมพ์สรุป</button><button type="button" onclick="closeShift()" class="flex-1 py-2 rounded-xl bg-rose-600 text-white font-bold">🔴 ปิดกะงาน</button></div></div>`;
         }
       }
       const filtered = getFilteredShiftHistory();
       const histBox = document.getElementById('shift-history');
-      if (histBox) histBox.innerHTML = filtered.map(s => `
+      if (histBox) histBox.innerHTML = filtered.map(s => {
+        const delivTotals = getShiftDeliveryTotals(d, s);
+        return `
         <div class="p-3 rounded-xl border space-y-1.5" style="border-color: var(--border-subtle)">
           <div class="flex items-center justify-between gap-2">
             <div class="font-bold">👤 ${s.staffName}</div>
@@ -2877,7 +2891,7 @@
             <div class="flex justify-between pr-2"><span style="color: var(--text-muted)">เงินสด:</span><b class="text-emerald-500">฿${Number(s.cashSales || 0).toFixed(2)}</b></div>
             <div class="flex justify-between"><span style="color: var(--text-muted)">โอน/QR:</span><b class="text-sky-500">฿${Number(s.qrSales || 0).toFixed(2)}</b></div>
             <div class="flex justify-between pr-2"><span style="color: var(--text-muted)">ค้างชำระ:</span><b class="text-amber-500">฿${Number(s.paylaterSales || 0).toFixed(2)}</b></div>
-            <div class="flex justify-between"><span style="color: var(--text-muted)">ออนไลน์สุทธิ:</span><b class="text-emerald-600">฿${Number(s.deliveryNet || 0).toFixed(2)}</b></div>
+            <div class="flex justify-between"><span style="color: var(--text-muted)">ออนไลน์สุทธิ:</span><b class="text-emerald-600">฿${delivTotals.net.toFixed(2)}</b></div>
           </div>
           <div class="flex justify-between border-t pt-1" style="border-color: var(--border-subtle)">
             <span style="color: var(--text-muted)">ยอดขายหน้าร้านรวม</span>
@@ -2885,11 +2899,12 @@
           </div>
           <div class="flex justify-between text-[11px]">
             <span style="color: var(--text-muted)">รวมทั้งหมด (หน้าร้าน + ออนไลน์สุทธิ)</span>
-            <span class="font-bold text-emerald-500">฿${(Number(s.totalSales || 0) + Number(s.deliveryNet || 0)).toFixed(2)}</span>
+            <span class="font-bold text-emerald-500">฿${(Number(s.totalSales || 0) + delivTotals.net).toFixed(2)}</span>
           </div>
           <div class="flex justify-end pt-1"><button type="button" onclick="printShiftSummary('${s.id}')" class="px-2.5 py-1 rounded-lg nav-btn text-[11px]">🖨️ พิมพ์สรุป</button></div>
         </div>
-      `).join('') || '<div class="text-center py-6 opacity-60">ไม่มีประวัติกะงานในช่วงที่เลือก</div>';
+      `;
+      }).join('') || '<div class="text-center py-6 opacity-60">ไม่มีประวัติกะงานในช่วงที่เลือก</div>';
     }
     function getFilteredShiftHistory() {
       const d = getCurrentShopData();
@@ -2908,7 +2923,7 @@
       if (sumBox) {
         const totalShifts = filtered.length;
         const totalWalkin = filtered.reduce((sum, s) => sum + Number(s.totalSales || 0), 0);
-        const totalDelivNet = filtered.reduce((sum, s) => sum + Number(s.deliveryNet || 0), 0);
+        const totalDelivNet = filtered.reduce((sum, s) => sum + getShiftDeliveryTotals(d, s).net, 0);
         const totalAll = totalWalkin + totalDelivNet;
         sumBox.innerHTML = `
           <div class="p-2 rounded-xl border text-center" style="border-color: var(--border-subtle)"><div class="text-[10px]" style="color: var(--text-muted)">จำนวนกะ</div><div class="font-bold text-xs">${totalShifts} กะ</div></div>
@@ -2930,30 +2945,35 @@
     }
     function exportShiftsXlsx() {
       if (typeof XLSX === 'undefined') { showToast('⚠️ ไม่สามารถโหลดไลบรารี XLSX ได้', 'error'); return; }
+      const d = getCurrentShopData();
       const filtered = getFilteredShiftHistory();
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filtered.map(s => ({
-        'วันที่': s.date || '',
-        'เปิดกะ': s.openedAt || '',
-        'ปิดกะ': s.closedAt || '',
-        'พนักงาน': s.staffName || '',
-        'เงินสดเริ่มต้น': Number(s.openingCash || 0),
-        'เงินสด': Number(s.cashSales || 0),
-        'โอน/QR': Number(s.qrSales || 0),
-        'ค้างชำระ': Number(s.paylaterSales || 0),
-        'หน้าร้านรวม': Number(s.totalSales || 0),
-        'ออนไลน์สุทธิ': Number(s.deliveryNet || 0),
-        'รวมทั้งหมด': Number(s.totalSales || 0) + Number(s.deliveryNet || 0)
-      }))), 'Shifts');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filtered.map(s => {
+        const delivTotals = getShiftDeliveryTotals(d, s);
+        return {
+          'วันที่': s.date || '',
+          'เปิดกะ': s.openedAt || '',
+          'ปิดกะ': s.closedAt || '',
+          'พนักงาน': s.staffName || '',
+          'เงินสดเริ่มต้น': Number(s.openingCash || 0),
+          'เงินสด': Number(s.cashSales || 0),
+          'โอน/QR': Number(s.qrSales || 0),
+          'ค้างชำระ': Number(s.paylaterSales || 0),
+          'หน้าร้านรวม': Number(s.totalSales || 0),
+          'ออนไลน์สุทธิ': delivTotals.net,
+          'รวมทั้งหมด': Number(s.totalSales || 0) + delivTotals.net
+        };
+      })), 'Shifts');
       XLSX.writeFile(wb, `shifts_${getLocalTodayIso()}.xlsx`);
     }
     function printShiftSummary(shiftId) {
       const d = getCurrentShopData(); if (!d) return;
       const s = shiftId === 'active' ? d.activeShift : (d.shiftHistory || []).find(x => x.id === shiftId); if (!s) return;
       const expected = (s.openingCash || 0) + (s.cashSales || 0);
-      const delivGross = Number(s.deliveryGross || 0);
-      const delivGp = Number(s.deliveryGp || 0);
-      const delivNet = Number(s.deliveryNet || 0);
+      const delivTotals = getShiftDeliveryTotals(d, s);
+      const delivGross = delivTotals.gross;
+      const delivGp = delivTotals.gp;
+      const delivNet = delivTotals.net;
       const grandTotal = Number(s.totalSales || 0) + delivNet;
       document.getElementById('print-area').innerHTML = `
         <div class="text-center font-bold text-sm">${d.name}</div>
