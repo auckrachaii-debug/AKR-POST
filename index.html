@@ -1142,34 +1142,30 @@
     }
 
     // เตือนซ้ำทุก 10 วินาที หากเปิดหน้าครัว/จัดส่งอยู่และยังมีออเดอร์ค้าง
+    // แจ้งเตือนเฉพาะตอนมีออเดอร์ใหม่เด้งเข้ามาเท่านั้น (ไม่ดังซ้ำตลอด)
     function checkAndRepeatOrderAlerts(d) {
       if (!d) return;
-      const now = Date.now();
       const orders = Array.isArray(d.orders) ? d.orders : [];
       const curKdsPending = orders.filter(o => o.status !== 'cancelled' && !o.sentToPickup && !o.served);
       const curPickupReady = orders.filter(o => o.status !== 'cancelled' && o.sentToPickup && !o.served);
 
       if (currentView === 'kitchen') {
-        if (curKdsPending.length > 0 && kdsSoundEnabled) {
-          const hasNew = curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id));
-          if (hasNew || now - lastKdsAlertAt >= 10000) {
-            playKdsNewOrderAlert();
-            lastKdsAlertAt = now;
-            if (hasNew) showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
-          }
+        const hasNew = curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id));
+        if (kdsAlertInitialized && hasNew && kdsSoundEnabled) {
+          playKdsNewOrderAlert();
+          showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
         }
+        kdsAlertInitialized = true;
         lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
       }
 
       if (currentView === 'pickup') {
-        if (curPickupReady.length > 0 && pickupSoundEnabled) {
-          const hasNew = curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id));
-          if (hasNew || now - lastPickupAlertAt >= 10000) {
-            playPickupNewOrderAlert();
-            lastPickupAlertAt = now;
-            if (hasNew) showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
-          }
+        const hasNew = curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id));
+        if (pickupAlertInitialized && hasNew && pickupSoundEnabled) {
+          playPickupNewOrderAlert();
+          showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
         }
+        pickupAlertInitialized = true;
         lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
       }
     }
@@ -2378,7 +2374,19 @@
 
       lastCloudPushAt = Date.now();
       callGasPost({ action: 'addOrder', shopId: currentShopId, order, deliveryLog: deliveryLogToSend }).then(res => {
-        if (!res || !res.ok) saveState();
+        if (res && res.ok) {
+          if (res.orderNo && order.orderNo !== String(res.orderNo)) {
+            order.orderNo = String(res.orderNo);
+            const numericSeq = parseInt(res.orderNo, 10);
+            if (!isNaN(numericSeq) && d.activeShift) {
+              d.activeShift.orderSeq = Math.max(Number(d.activeShift.orderSeq || 1), numericSeq + 1);
+            }
+            if (currentView === 'kitchen') renderKitchen();
+            else if (currentView === 'pickup') renderPickup();
+          }
+        } else {
+          saveState();
+        }
       }).catch(() => saveState());
     }
 
@@ -3650,7 +3658,7 @@
 
     async function pollKitchenOrdersFast() {
       if (!GAS_WEB_APP_URL || !currentShopId || isPollingKitchenFast || isPushingToCloud || isUploadingOrMutating) return;
-      if (currentView !== 'kitchen' && currentView !== 'pickup') return;
+      if (currentView !== 'kitchen' && currentView !== 'pickup' && currentView !== 'pos') return;
       if (Date.now() - lastCloudPushAt < 3000) return;
       if (Date.now() - lastLocalOrderMutationAt < 3000) return;
       isPollingKitchenFast = true;
@@ -3675,6 +3683,8 @@
             mergedMap.set(remote.id, remote);
             return;
           }
+          // อัปเดตเลขคิวกลางให้ตรงกับเซิร์ฟเวอร์เสมอ
+          if (remote.orderNo) loc.orderNo = remote.orderNo;
           // คงสถานะที่ก้าวหน้ากว่าไว้เสมอ (ไม่ให้เด้งถอยหลัง)
           if (loc.sentToPickup && !remote.sentToPickup) {
             remote.sentToPickup = true;
@@ -3706,6 +3716,7 @@
         updatePickupBadge();
         if (currentView === 'kitchen') renderKitchen();
         else if (currentView === 'pickup') renderPickup();
+        else if (currentView === 'pos') updatePosEtaBanner(d);
       } catch (e) {
       } finally {
         isPollingKitchenFast = false;
