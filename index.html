@@ -770,6 +770,10 @@
           <label class="block font-bold">📦 เลือกสต๊อกที่จะตัดเมื่อขายเมนูนี้ (ไม่บังคับ)</label>
           <div id="edit-menu-stock-checkboxes" class="space-y-1 max-h-36 overflow-y-auto pr-1"></div>
         </div>
+        <div class="pt-2 border-t space-y-1.5" style="border-color: var(--border-subtle)">
+          <label class="block font-bold">⚙️ เลือกออฟชั่นที่ให้ลูกค้าเลือก (ไม่ติ๊กเลย = แสดงทั้งหมด)</label>
+          <div id="edit-menu-option-checkboxes" class="space-y-1.5 max-h-44 overflow-y-auto pr-1"></div>
+        </div>
       </div>
       <div class="flex gap-2 pt-1">
         <button type="button" onclick="closeEditMenuModal()" class="flex-1 py-2 rounded-xl nav-btn text-xs">ยกเลิก</button>
@@ -1128,9 +1132,6 @@
       if (isBackground && Date.now() - lastCloudPushAt < 12000) return false;
       if (isBackground && lastCloudPushFailed) return false;
       const pullStartedAt = Date.now();
-      const localCart = (currentShopId && state && state.shops && state.shops[currentShopId] && Array.isArray(state.shops[currentShopId].cart))
-        ? [...state.shops[currentShopId].cart]
-        : null;
       const localOrdersMap = new Map();
       if (currentShopId && state && state.shops && state.shops[currentShopId] && Array.isArray(state.shops[currentShopId].orders)) {
         state.shops[currentShopId].orders.forEach(o => { if (o && o.id) localOrdersMap.set(o.id, o); });
@@ -1140,6 +1141,10 @@
         const res = await fetch(`${GAS_WEB_APP_URL}?action=getFullState&_t=${Date.now()}`);
         const json = await res.json();
         if (json && json.ok && json.state) {
+          // อ่านตะกร้าสดๆ จากเครื่อง ณ วินาทีนี้ เพื่อให้ของที่เพิ่งกดเพิ่ม/ลบไม่หาย
+          const freshLocalCart = (currentShopId && state && state.shops && state.shops[currentShopId] && Array.isArray(state.shops[currentShopId].cart))
+            ? [...state.shops[currentShopId].cart]
+            : [];
           const prevOrders = (currentShopId && state && state.shops && state.shops[currentShopId] && Array.isArray(state.shops[currentShopId].orders))
             ? state.shops[currentShopId].orders
             : null;
@@ -1150,7 +1155,7 @@
             // ถ้ามีการล้างตะกร้าหรือกดส่งออเดอร์ระหว่างที่กำลังดึงข้อมูล ห้ามเอาตะกร้าเก่ามาทับเด็ดขาด
             state.shops[currentShopId].cart = (lastCartClearAt > pullStartedAt)
               ? []
-              : ((localCart !== null) ? localCart : []);
+              : freshLocalCart;
             // ถ้ากำลังเปิดหน้าจอครัวหรือจัดส่ง ให้ใช้ข้อมูลคิวจาก pollKitchenOrdersFast เป็นหลัก ไม่ให้ตีกัน
             if (isBackground && (currentView === 'kitchen' || currentView === 'pickup') && prevOrders !== null) {
               state.shops[currentShopId].orders = prevOrders;
@@ -1180,9 +1185,9 @@
               kdsAlertInitialized = true;
             } else {
               const hasNewKds = curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id));
-              if (hasNewKds) {
+              if (hasNewKds && currentView === 'kitchen') {
                 playKdsNewOrderAlert();
-                if (currentView === 'kitchen') showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
+                showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
               }
               lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
             }
@@ -1191,9 +1196,9 @@
               pickupAlertInitialized = true;
             } else {
               const hasNewPickup = curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id));
-              if (hasNewPickup) {
+              if (hasNewPickup && currentView === 'pickup') {
                 playPickupNewOrderAlert();
-                if (currentView === 'pickup') showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
+                showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
               }
               lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
             }
@@ -1623,10 +1628,20 @@
       optionModalMode = mode;
       document.getElementById('opt-modal-title').textContent = `${m.emoji || '🍽️'} ${m.name} (฿${Number(m.price || 0).toFixed(2)})`;
       const opts = d.options || { containers: [], sweetness: [], extras: [] };
+      const filterOpts = (list) => {
+        const arr = Array.isArray(list) ? list : [];
+        if (Array.isArray(m.optionIds) && m.optionIds.length > 0) {
+          return arr.filter(o => m.optionIds.includes(o.id));
+        }
+        return arr;
+      };
+      const containersList = filterOpts(opts.containers);
+      const sweetnessList = filterOpts(opts.sweetness);
+      const extrasList = filterOpts(opts.extras);
       document.getElementById('opt-modal-body').innerHTML = `
-        ${(opts.containers || []).length > 0 ? `<div class="space-y-1.5"><div class="font-bold">🥡 ภาชนะ / การเสิร์ฟ</div>${opts.containers.map((o, i) => `<label class="flex items-center justify-between p-2 rounded-xl border cursor-pointer" style="border-color: var(--border-subtle)"><span class="flex items-center gap-2"><input type="radio" name="opt-container" value="${o.id}" ${i === 0 ? 'checked' : ''} /> ${o.name}</span><span class="font-bold ${Number(o.price) < 0 ? 'text-emerald-500' : ''}">${Number(o.price) >= 0 ? '+' : ''}฿${Number(o.price || 0).toFixed(2)}</span></label>`).join('')}</div>` : ''}
-        ${(opts.sweetness || []).length > 0 ? `<div class="space-y-1.5"><div class="font-bold">🍯 ความหวาน / รสชาติ</div>${opts.sweetness.map((o, i) => `<label class="flex items-center justify-between p-2 rounded-xl border cursor-pointer" style="border-color: var(--border-subtle)"><span class="flex items-center gap-2"><input type="radio" name="opt-sweetness" value="${o.id}" ${i === 0 ? 'checked' : ''} /> ${o.name}</span><span class="font-bold">${Number(o.price) >= 0 ? '+' : ''}฿${Number(o.price || 0).toFixed(2)}</span></label>`).join('')}</div>` : ''}
-        ${(opts.extras || []).length > 0 ? `<div class="space-y-1.5"><div class="font-bold">✨ เพิ่มเติม / ฟังก์ชั่นเสริม</div>${opts.extras.map(o => `<label class="flex items-center justify-between p-2 rounded-xl border cursor-pointer" style="border-color: var(--border-subtle)"><span class="flex items-center gap-2"><input type="checkbox" name="opt-extra" value="${o.id}" /> ${o.name}</span><span class="font-bold ${Number(o.price) < 0 ? 'text-emerald-500' : ''}">${Number(o.price) >= 0 ? '+' : ''}฿${Number(o.price || 0).toFixed(2)}</span></label>`).join('')}</div>` : ''}
+        ${containersList.length > 0 ? `<div class="space-y-1.5"><div class="font-bold">🥡 ภาชนะ / การเสิร์ฟ</div>${containersList.map((o, i) => `<label class="flex items-center justify-between p-2 rounded-xl border cursor-pointer" style="border-color: var(--border-subtle)"><span class="flex items-center gap-2"><input type="radio" name="opt-container" value="${o.id}" ${i === 0 ? 'checked' : ''} /> ${o.name}</span><span class="font-bold ${Number(o.price) < 0 ? 'text-emerald-500' : ''}">${Number(o.price) >= 0 ? '+' : ''}฿${Number(o.price || 0).toFixed(2)}</span></label>`).join('')}</div>` : ''}
+        ${sweetnessList.length > 0 ? `<div class="space-y-1.5"><div class="font-bold">🍯 ความหวาน / รสชาติ</div>${sweetnessList.map((o, i) => `<label class="flex items-center justify-between p-2 rounded-xl border cursor-pointer" style="border-color: var(--border-subtle)"><span class="flex items-center gap-2"><input type="radio" name="opt-sweetness" value="${o.id}" ${i === 0 ? 'checked' : ''} /> ${o.name}</span><span class="font-bold">${Number(o.price) >= 0 ? '+' : ''}฿${Number(o.price || 0).toFixed(2)}</span></label>`).join('')}</div>` : ''}
+        ${extrasList.length > 0 ? `<div class="space-y-1.5"><div class="font-bold">✨ เพิ่มเติม / ฟังก์ชั่นเสริม</div>${extrasList.map(o => `<label class="flex items-center justify-between p-2 rounded-xl border cursor-pointer" style="border-color: var(--border-subtle)"><span class="flex items-center gap-2"><input type="checkbox" name="opt-extra" value="${o.id}" /> ${o.name}</span><span class="font-bold ${Number(o.price) < 0 ? 'text-emerald-500' : ''}">${Number(o.price) >= 0 ? '+' : ''}฿${Number(o.price || 0).toFixed(2)}</span></label>`).join('')}</div>` : ''}
       `;
       document.getElementById('option-modal').classList.remove('hidden');
     }
@@ -2673,6 +2688,22 @@
           ? d.stock.map(s => `<label class="flex items-center gap-2 p-1.5 rounded-lg border cursor-pointer text-xs" style="border-color: var(--border-subtle)"><input type="checkbox" name="edit-menu-stock-cb" value="${s.id}" ${linked.includes(s.id) ? 'checked' : ''} /> <span>${s.name} (${s.qty} ${s.unit || 'ชิ้น'})</span></label>`).join('')
           : '<div class="text-xs opacity-60">ยังไม่มีรายการสต๊อก</div>';
       }
+      const optBox = document.getElementById('edit-menu-option-checkboxes');
+      if (optBox) {
+        const linkedOpts = Array.isArray(m.optionIds) ? m.optionIds : [];
+        const opts = d.options || { containers: [], sweetness: [], extras: [] };
+        const groups = [
+          { key: 'containers', label: '🥡 ภาชนะ / การเสิร์ฟ' },
+          { key: 'sweetness', label: '🍯 ความหวาน / รสชาติ' },
+          { key: 'extras', label: '✨ เพิ่มเติม / ฟังก์ชั่นเสริม' }
+        ];
+        const html = groups.map(g => {
+          const list = Array.isArray(opts[g.key]) ? opts[g.key] : [];
+          if (list.length === 0) return '';
+          return `<div class="space-y-1"><div class="text-[11px] font-bold opacity-80">${g.label}</div>${list.map(o => `<label class="flex items-center justify-between gap-2 p-1.5 rounded-lg border cursor-pointer text-xs" style="border-color: var(--border-subtle)"><span class="flex items-center gap-2"><input type="checkbox" name="edit-menu-option-cb" value="${o.id}" ${linkedOpts.includes(o.id) ? 'checked' : ''} /> ${o.name}</span><span class="font-bold opacity-75">${Number(o.price) >= 0 ? '+' : ''}฿${Number(o.price || 0).toFixed(2)}</span></label>`).join('')}</div>`;
+        }).join('');
+        optBox.innerHTML = html || '<div class="text-xs opacity-60">ยังไม่มีรายการออฟชั่น</div>';
+      }
       document.getElementById('edit-menu-modal').classList.remove('hidden');
     }
     function closeEditMenuModal() {
@@ -2709,6 +2740,7 @@
         m.cat = ((document.getElementById('edit-menu-cat') || {}).value || '').trim() || 'ทั่วไป';
         m.emoji = ((document.getElementById('edit-menu-emoji') || {}).value || '').trim() || '🍽️';
         m.stockIds = Array.from(document.querySelectorAll('input[name="edit-menu-stock-cb"]:checked')).map(cb => cb.value);
+        m.optionIds = Array.from(document.querySelectorAll('input[name="edit-menu-option-cb"]:checked')).map(cb => cb.value);
         lastCloudPushAt = Date.now();
         closeEditMenuModal();
         saveState();
@@ -3180,9 +3212,9 @@
           lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
           kdsAlertInitialized = true;
         } else {
-          if (curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id))) {
+          if (curKdsPending.some(o => !lastKnownKdsOrderIds.has(o.id)) && currentView === 'kitchen') {
             playKdsNewOrderAlert();
-            if (currentView === 'kitchen') showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
+            showToast('🔔 มีออเดอร์ใหม่เข้าครัว!');
           }
           lastKnownKdsOrderIds = new Set(curKdsPending.map(o => o.id));
         }
@@ -3190,9 +3222,9 @@
           lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
           pickupAlertInitialized = true;
         } else {
-          if (curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id))) {
+          if (curPickupReady.some(o => !lastKnownPickupOrderIds.has(o.id)) && currentView === 'pickup') {
             playPickupNewOrderAlert();
-            if (currentView === 'pickup') showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
+            showToast('🔔 มีออเดอร์พร้อมจัดส่งใหม่!');
           }
           lastKnownPickupOrderIds = new Set(curPickupReady.map(o => o.id));
         }
