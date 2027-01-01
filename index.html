@@ -998,6 +998,7 @@
     let lastKdsAlertAt = 0;
     let lastPickupAlertAt = 0;
     let pendingOrderPatches = new Map(); // เก็บสถานะที่เพิ่งกดบนเครื่องนี้ไว้กันเด้งกลับ
+    let pendingNewOrders = new Map(); // กันออเดอร์ใหม่ที่เพิ่งกดสั่งหายระหว่างรอ Google Sheet บันทึกเสร็จ
     function defaultShopData(name = 'ร้านค้า', type = 'cafe') {
       return {
         name,
@@ -2329,6 +2330,7 @@
 
       if (!Array.isArray(d.orders)) d.orders = [];
       d.orders.unshift(order);
+      pendingNewOrders.set(order.id, { order: JSON.parse(JSON.stringify(order)), at: Date.now() });
       order.items.forEach(item => {
         (item.stockIds || []).forEach(sid => {
           const st = (d.stock || []).find(x => x.id === sid);
@@ -2385,6 +2387,8 @@
           lastKitchenOrdersVersion = '';
           if (res.orderNo && order.orderNo !== String(res.orderNo)) {
             order.orderNo = String(res.orderNo);
+            const p = pendingNewOrders.get(order.id);
+            if (p && p.order) p.order.orderNo = String(res.orderNo);
             const numericSeq = parseInt(res.orderNo, 10);
             if (!isNaN(numericSeq) && d.activeShift) {
               d.activeShift.orderSeq = Math.max(Number(d.activeShift.orderSeq || 1), numericSeq + 1);
@@ -3681,9 +3685,16 @@
         const d = getCurrentShopData();
         if (!d) return;
 
+        // ป้องกันกรณี Server/Cache คืนค่าว่าง [] มาทับทั้งๆ ที่ในเครื่องยังมีออเดอร์วันนี้แสดงอยู่
+        if (json.orders.length === 0 && Array.isArray(d.orders) && d.orders.length > 0) {
+          return;
+        }
+
         // คงสถานะที่เพิ่งกดในเครื่องนี้ไว้ 60 วินาที เพื่อกันออเดอร์เด้งกลับมาเป็น "รอทำ" ระหว่างรอ Google Sheet อัปเดต
         const now = Date.now();
+        const serverOrderIds = new Set(json.orders.map(o => o && o.id).filter(Boolean));
         const mergedOrders = json.orders.map(o => {
+          if (pendingNewOrders.has(o.id)) pendingNewOrders.delete(o.id);
           const patch = pendingOrderPatches.get(o.id);
           if (!patch) return o;
           if (now - patch.at > 60000) {
@@ -3707,6 +3718,15 @@
             }
           }
           return copy;
+        });
+
+        // แทรกออเดอร์ใหม่ที่เพิ่งกดสั่งในเครื่องนี้แต่ยังไม่โผล่มาจาก Server/Cache กลับเข้าไปด้วย (กันหาย!)
+        pendingNewOrders.forEach((entry, id) => {
+          if (now - entry.at > 90000) {
+            pendingNewOrders.delete(id);
+          } else if (!serverOrderIds.has(id)) {
+            mergedOrders.unshift(entry.order);
+          }
         });
 
         const newHash = getKitchenOrdersHash(mergedOrders);
