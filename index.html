@@ -1267,15 +1267,28 @@
               : freshLocalCart;
             if ((currentView === 'kitchen' || currentView === 'pickup') && localOrdersMap.size > 0) {
               state.shops[currentShopId].orders = Array.from(localOrdersMap.values());
-            } else if (Array.isArray(state.shops[currentShopId].orders)) {
+            } else {
+              if (!Array.isArray(state.shops[currentShopId].orders)) {
+                state.shops[currentShopId].orders = [];
+              }
+              const serverIds = new Set(state.shops[currentShopId].orders.map(o => o && o.id).filter(Boolean));
+              const nowTs = Date.now();
               state.shops[currentShopId].orders.forEach(o => {
                 const loc = localOrdersMap.get(o.id);
                 if (!loc) return;
-                if (Date.now() - lastLocalOrderMutationAt < 10000) {
+                if (nowTs - lastLocalOrderMutationAt < 10000) {
                   if (loc.sentToPickup && !o.sentToPickup) { o.sentToPickup = true; o.sentToPickupAt = loc.sentToPickupAt || o.sentToPickupAt; }
                   if (loc.served && !o.served) { o.served = true; o.servedAt = loc.servedAt || o.servedAt; }
                   if (loc.status === 'cancelled' && o.status !== 'cancelled') { o.status = 'cancelled'; }
                   if (Array.isArray(loc.items) && Array.isArray(o.items)) { o.items = loc.items; }
+                }
+              });
+              // เก็บบิลใหม่ที่เพิ่งกดสั่งไว้เสมอหากฝั่งเซิร์ฟเวอร์ยังส่งกลับมาไม่ทัน
+              pendingNewOrders.forEach((entry, id) => {
+                if (nowTs - entry.at > 90000) {
+                  pendingNewOrders.delete(id);
+                } else if (!serverIds.has(id)) {
+                  state.shops[currentShopId].orders.unshift(entry.order);
                 }
               });
             }
@@ -3671,8 +3684,6 @@
     async function pollKitchenOrdersFast() {
       if (!GAS_WEB_APP_URL || !currentShopId || isPollingKitchenFast || isPushingToCloud || isUploadingOrMutating) return;
       if (currentView !== 'kitchen' && currentView !== 'pickup' && currentView !== 'pos' && currentView !== 'summary') return;
-      if (Date.now() - lastCloudPushAt < 2500) return;
-      if (Date.now() - lastLocalOrderMutationAt < 2500) return;
       isPollingKitchenFast = true;
       try {
         const verParam = lastKitchenOrdersVersion ? `&ver=${encodeURIComponent(lastKitchenOrdersVersion)}` : '';
@@ -3684,10 +3695,6 @@
         if (!Array.isArray(json.orders)) return;
         const d = getCurrentShopData();
         if (!d) return;
-
-        if (json.orders.length === 0 && Array.isArray(d.orders) && d.orders.length > 0) {
-          return;
-        }
 
         const now = Date.now();
         const serverOrderIds = new Set(json.orders.map(o => o && o.id).filter(Boolean));
