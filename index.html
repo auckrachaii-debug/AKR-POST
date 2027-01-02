@@ -6,6 +6,9 @@
   <title>AKIRA MULTI SHOP - ระบบขายหน้าร้าน (POS)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- Firebase SDK (Compat v10) สำหรับคิวออเดอร์สดแบบ Real-time -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -953,6 +956,105 @@
     const GAS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxxp1jDTU1uDGZbRx78NwMCY8EycxPeFFjCrKxA5xmUoeM1C2jL9ZRzW2IJYC1VQpWJ/exec';
     const DEFAULT_OWNER_PIN = '1234';
 
+    // ====== Firebase Firestore (Real-time Live Orders) ======
+    const FIREBASE_CONFIG = {
+      apiKey: "AIzaSyCROJUb0sDbfuinYj3gAcGLFZz4BQywp-4",
+      authDomain: "akira-pos-live.firebaseapp.com",
+      projectId: "akira-pos-live",
+      storageBucket: "akira-pos-live.firebasestorage.app",
+      messagingSenderId: "944430435499",
+      appId: "1:944430435499:web:1c13cf36d1ebddf8807bee",
+      measurementId: "G-7WR2EVFJRJ"
+    };
+    let fbDb = null;
+    let fbOrdersUnsub = null;
+    let fbSubscribedShopId = null;
+    try {
+      if (typeof firebase !== 'undefined' && firebase.initializeApp) {
+        if (!firebase.apps || firebase.apps.length === 0) {
+          firebase.initializeApp(FIREBASE_CONFIG);
+        }
+        fbDb = firebase.firestore();
+      }
+    } catch (fbErr) {
+      console.warn('Firebase init skipped:', fbErr);
+    }
+
+    function getLiveOrderCol(shopId) {
+      if (!fbDb || !shopId) return null;
+      return fbDb.collection('shops').doc(String(shopId)).collection('liveOrders');
+    }
+
+    function saveOrderToFirestore(shopId, order) {
+      const col = getLiveOrderCol(shopId);
+      if (!col || !order || !order.id) return Promise.resolve(false);
+      const payload = {
+        ...order,
+        rev: Number(order.rev || 1),
+        updatedAt: Date.now()
+      };
+      return col.doc(String(order.id)).set(payload, { merge: true })
+        .then(() => true)
+        .catch(() => false);
+    }
+
+    function patchOrderInFirestore(shopId, orderId, patch) {
+      const col = getLiveOrderCol(shopId);
+      if (!col || !orderId || !patch) return Promise.resolve(false);
+      const payload = { ...patch, updatedAt: Date.now() };
+      return col.doc(String(orderId)).set(payload, { merge: true })
+        .then(() => true)
+        .catch(() => false);
+    }
+
+    function startFirestoreOrdersListener(shopId) {
+      if (!fbDb || !shopId) return;
+      if (fbSubscribedShopId === shopId && fbOrdersUnsub) return;
+      if (fbOrdersUnsub) {
+        try { fbOrdersUnsub(); } catch (e) {}
+        fbOrdersUnsub = null;
+      }
+      fbSubscribedShopId = shopId;
+      const col = getLiveOrderCol(shopId);
+      if (!col) return;
+      fbOrdersUnsub = col.onSnapshot((snapshot) => {
+        const d = getCurrentShopData();
+        if (!d || currentShopId !== shopId) return;
+        const fbOrders = [];
+        snapshot.forEach(doc => {
+          const data = doc.data();
+          if (data && data.id) fbOrders.push(data);
+        });
+        if (fbOrders.length === 0 && Array.isArray(d.orders) && d.orders.length > 0) {
+          // หาก Firestore ยังว่างอยู่ ให้คงรายการเดิมไว้ (รอคำสั่งใหม่)
+          return;
+        }
+        // Merge กับออเดอร์ที่มีอยู่ (ยึด updatedAt/สถานะล่าสุดจาก Firestore เป็นหลัก)
+        const map = new Map();
+        (d.orders || []).forEach(o => { if (o && o.id) map.set(o.id, o); });
+        fbOrders.forEach(fo => {
+          const loc = map.get(fo.id);
+          if (!loc || Number(fo.updatedAt || 0) >= Number(loc.updatedAt || 0)) {
+            map.set(fo.id, { ...(loc || {}), ...fo });
+          }
+        });
+        const merged = Array.from(map.values()).sort((a, b) => String(b.id || '').localeCompare(String(a.id || '')));
+        const newHash = getKitchenOrdersHash(merged);
+        if (newHash === lastKitchenRenderHash) return;
+        lastKitchenRenderHash = newHash;
+        d.orders = merged;
+        checkAndRepeatOrderAlerts(d);
+        updateKdsBadge();
+        updatePickupBadge();
+        if (currentView === 'kitchen') renderKitchen();
+        else if (currentView === 'pickup') renderPickup();
+        else if (currentView === 'pos') updatePosEtaBanner(d);
+        else if (currentView === 'summary') renderSalesSummary();
+      }, (err) => {
+        console.warn('Firestore snapshot error:', err);
+      });
+    }
+
     let state = null;
     let currentUser = null;
     let currentShopId = null;
@@ -1429,6 +1531,7 @@
       document.getElementById('app-view').classList.remove('hidden');
       const adminNav = document.getElementById('nav-admin');
       if (adminNav) adminNav.classList.toggle('hidden', found.role !== 'admin');
+      startFirestoreOrdersListener(currentShopId);
       refreshHeader();
       switchView('pos');
       showToast(`👋 ยินดีต้อนรับ ${found.username}`);
@@ -2050,11 +2153,12 @@
       const o = (d.orders || []).find(x => x.id === orderId);
       if (o && o.items && o.items[itemIdx]) {
         o.items[itemIdx].done = !o.items[itemIdx].done;
-        lastLocalOrderMutationAt = Date.now();
-        lastKitchenRenderHash = getKitchenOrdersHash(d.orders);
-        renderKitchen();
-        lastCloudPushAt = Date.now();
-        callGasPost({ action: 'updateOrderStatus', shopId: currentShopId, orderId: o.id, patch: { items: o.items } });
+      lastLocalOrderMutationAt = Date.now();
+      lastKitchenRenderHash = getKitchenOrdersHash(d.orders);
+      renderKitchen();
+      lastCloudPushAt = Date.now();
+      patchOrderInFirestore(currentShopId, o.id, { items: o.items });
+      callGasPost({ action: 'updateOrderStatus', shopId: currentShopId, orderId: o.id, patch: { items: o.items } });
       }
     }
     function sendOrderToPickup(orderId) {
@@ -2074,6 +2178,7 @@
       updateKdsBadge(); updatePickupBadge(); renderKitchen();
       showToast(`🚚 ส่งออเดอร์ #${o.orderNo} ไปหน้าจัดส่งแล้ว`);
       lastCloudPushAt = Date.now();
+      patchOrderInFirestore(currentShopId, o.id, { sentToPickup: true, sentToPickupAt: o.sentToPickupAt, items: o.items });
       callGasPost({
         action: 'updateOrderStatus',
         shopId: currentShopId,
@@ -2097,6 +2202,7 @@
       updatePickupBadge(); renderPickup();
       showToast(`✅ ส่งมอบออเดอร์ #${o.orderNo} เรียบร้อย`);
       lastCloudPushAt = Date.now();
+      patchOrderInFirestore(currentShopId, o.id, { served: true, servedAt: o.servedAt });
       callGasPost({
         action: 'updateOrderStatus',
         shopId: currentShopId,
@@ -2130,6 +2236,7 @@
         renderPickup(); openReceiptModal(o);
         showToast(`✅ ชำระเงินบิล #${o.orderNo} แล้ว (เข้ากะ ${payShift ? payShift.staffName : 'ปัจจุบัน'})`);
         lastCloudPushAt = Date.now();
+        patchOrderInFirestore(currentShopId, o.id, { payment: method, cashReceived: o.cashReceived, cashChange: o.cashChange, paidShiftId: o.paidShiftId || '' });
         callGasPost({
           action: 'updateOrderStatus',
           shopId: currentShopId,
@@ -2394,12 +2501,16 @@
       if (!isOnline) openReceiptModal(order);
       showToast(isOnline ? `🛵 ส่งออเดอร์ออนไลน์ #${orderNo} เข้าครัวแล้ว` : `✅ บันทึกบิล #${orderNo} เรียบร้อย`);
 
+      // ส่งเข้า Firebase Firestore ทันที (Real-time < 0.2 วินาที)
+      saveOrderToFirestore(currentShopId, order);
+
       lastCloudPushAt = Date.now();
       callGasPost({ action: 'addOrder', shopId: currentShopId, order, deliveryLog: deliveryLogToSend }).then(res => {
         if (res && res.ok) {
           lastKitchenOrdersVersion = '';
           if (res.orderNo && order.orderNo !== String(res.orderNo)) {
             order.orderNo = String(res.orderNo);
+            saveOrderToFirestore(currentShopId, order);
             const p = pendingNewOrders.get(order.id);
             if (p && p.order) p.order.orderNo = String(res.orderNo);
             const numericSeq = parseInt(res.orderNo, 10);
@@ -3769,6 +3880,7 @@
               document.getElementById('app-view').classList.remove('hidden');
               const adminNav = document.getElementById('nav-admin');
               if (adminNav) adminNav.classList.toggle('hidden', found.role !== 'admin');
+              startFirestoreOrdersListener(currentShopId);
               refreshHeader(); switchView('pos');
             }
           }
